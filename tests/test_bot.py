@@ -393,6 +393,49 @@ class MockTicketingHandler(http.server.BaseHTTPRequestHandler):
             return
 
         # ---- KHAM (寬宏售票) mock pages ----
+        if path == "/application/UTK02/UTK0201_000.aspx":
+            self._send_html(
+                """
+                <html><body>
+                  <script>var buyC = 1;</script>
+                  <button id="BUY_TYPE_1" class="red">自行選位</button>
+                  <button id="BUY_TYPE_2">電腦配位</button>
+                  <table id="salesTable">
+                    <tbody>
+                      <tr><td>顏色</td><td>票區</td><td>票價</td><td>空位</td></tr>
+                      <tr class="status_tr Soldout" id="AREA_SOLD" onclick="document.body.setAttribute('data-kham-area','AREA_SOLD')">
+                        <td></td>
+                        <td data-title="票區：">已售完區800元</td>
+                        <td data-title="票價：">800</td>
+                        <td data-title="空位：">已售完</td>
+                      </tr>
+                      <tr class="status_tr" id="AREA_A" onclick="document.body.setAttribute('data-kham-area','AREA_A')">
+                        <td></td>
+                        <td data-title="票區：">VIP區4880元</td>
+                        <td data-title="票價：">4,880</td>
+                        <td data-title="空位：">75</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </body></html>
+                """
+            )
+            return
+
+        if path == "/application/UTK02/UTK0201_001.aspx":
+            self._send_html(
+                """
+                <html><body>
+                  <input type="number" id="AMOUNT" value="0" />
+                  <input type="text" id="LOGIN_ID" value="" />
+                  <input type="password" id="LOGIN_PWD" value="" />
+                  <input type="text" id="CHK" value="" />
+                  <a href="javascript:;" id="addcart"><button class="red" onclick="document.body.setAttribute('data-kham-cart','1')">加入購物車</button></a>
+                </body></html>
+                """
+            )
+            return
+
         if path == "/application/UTK02/UTK0201_.aspx":
             self._send_html(
                 """
@@ -549,6 +592,7 @@ class UnitTests(unittest.TestCase):
             self.assertTrue(cfg["kham"]["area_auto_select"]["enable"])
             self.assertTrue(cfg["kham"]["auto_select_seat"])
             self.assertTrue(cfg["kham"]["auto_press_add_cart"])
+            self.assertTrue(cfg["kham"]["auto_press_computer_seat"])
 
     def test_load_config_reads_kham_section(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -564,6 +608,7 @@ class UnitTests(unittest.TestCase):
                             "area_auto_select": {"enable": True, "mode": "random", "area_keyword": "特區"},
                             "auto_select_seat": False,
                             "auto_press_add_cart": False,
+                            "auto_press_computer_seat": False,
                         },
                     },
                     f,
@@ -575,6 +620,7 @@ class UnitTests(unittest.TestCase):
             self.assertEqual(bot.kham_area_auto_select_mode, "random")
             self.assertFalse(bot.kham_auto_select_seat)
             self.assertFalse(bot.kham_auto_press_add_cart)
+            self.assertFalse(bot.kham_auto_press_computer_seat)
 
     def test_kham_extract_seat_row(self):
         self.assertEqual(bot._kham_extract_seat_row("平面座位區-10排-12號"), "10")
@@ -1275,6 +1321,64 @@ class SeleniumIntegrationTests(unittest.TestCase):
             "document.getElementById('LOGIN_PWD').value='pass';"
         )
         self.assertFalse(bot.kham_add_cart(self.driver.current_url))
+        self.assertIsNone(
+            self.driver.execute_script("return document.body.getAttribute('data-kham-cart');")
+        )
+
+    def test_kham_choice_page_sets_computer_seat_and_selects_area(self):
+        bot.kham_auto_press_computer_seat = True
+        bot.kham_area_auto_select_enable = True
+        bot.kham_area_keyword = ""
+        bot.kham_area_auto_select_mode = bot.CONST_FROM_TOP_TO_BOTTOM
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0201_000.aspx")
+        self.assertTrue(bot.kham_choice_page(self.driver.current_url))
+        # buyC set to 2 (電腦配位).
+        self.assertEqual(self.driver.execute_script("return buyC;"), 2)
+        # First available 票區 selected (sold-out row skipped).
+        self.assertEqual(
+            self.driver.execute_script("return document.body.getAttribute('data-kham-area');"),
+            "AREA_A",
+        )
+
+    def test_kham_choice_page_keeps_self_when_computer_disabled(self):
+        bot.kham_auto_press_computer_seat = False
+        bot.kham_area_auto_select_enable = True
+        bot.kham_area_keyword = ""
+        bot.kham_area_auto_select_mode = bot.CONST_FROM_TOP_TO_BOTTOM
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0201_000.aspx")
+        self.assertTrue(bot.kham_choice_page(self.driver.current_url))
+        # buyC stays 1 (自行選位, the page default).
+        self.assertEqual(self.driver.execute_script("return buyC;"), 1)
+
+    def test_kham_computer_seat_fills_amount_and_adds_cart(self):
+        bot.kham_auto_press_add_cart = True
+        bot.ticket_number = "2"
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0201_001.aspx")
+        self.driver.execute_script(
+            "document.getElementById('CHK').value='ABCD';"
+            "document.getElementById('LOGIN_ID').value='user';"
+            "document.getElementById('LOGIN_PWD').value='pass';"
+        )
+        self.assertTrue(bot.kham_computer_seat(self.driver.current_url))
+        self.assertEqual(
+            self.driver.execute_script("return document.getElementById('AMOUNT').value;"),
+            "2",
+        )
+        self.assertEqual(
+            self.driver.execute_script("return document.body.getAttribute('data-kham-cart');"),
+            "1",
+        )
+
+    def test_kham_computer_seat_fills_amount_but_waits_for_fields(self):
+        bot.kham_auto_press_add_cart = True
+        bot.ticket_number = "2"
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0201_001.aspx")
+        # Quantity gets filled, but without captcha/login the cart is not pressed.
+        self.assertFalse(bot.kham_computer_seat(self.driver.current_url))
+        self.assertEqual(
+            self.driver.execute_script("return document.getElementById('AMOUNT').value;"),
+            "2",
+        )
         self.assertIsNone(
             self.driver.execute_script("return document.body.getAttribute('data-kham-cart');")
         )

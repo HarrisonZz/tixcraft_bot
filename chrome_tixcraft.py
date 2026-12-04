@@ -117,6 +117,7 @@ kham_area_keyword = ""
 
 kham_auto_select_seat = True
 kham_auto_press_add_cart = True
+kham_auto_press_computer_seat = True
 
 
 def load_config(filepath=None):
@@ -131,7 +132,7 @@ def load_config(filepath=None):
     global kktix_answer_dictionary, kktix_answer_dictionary_list
     global kham_date_auto_select_enable, kham_date_auto_select_mode, kham_date_keyword
     global kham_area_auto_select_enable, kham_area_auto_select_mode, kham_area_keyword
-    global kham_auto_select_seat, kham_auto_press_add_cart
+    global kham_auto_select_seat, kham_auto_press_add_cart, kham_auto_press_computer_seat
 
     if filepath is not None:
         config_filepath = filepath
@@ -266,6 +267,7 @@ def load_config(filepath=None):
 
         kham_auto_select_seat = bool(config_dict["kham"].get("auto_select_seat", True))
         kham_auto_press_add_cart = bool(config_dict["kham"].get("auto_press_add_cart", True))
+        kham_auto_press_computer_seat = bool(config_dict["kham"].get("auto_press_computer_seat", True))
 
     # entry point
     # 說明：自動開啟第一個的網頁
@@ -310,6 +312,7 @@ def load_config(filepath=None):
     print("kham_area_keyword", kham_area_keyword)
     print("kham_auto_select_seat", kham_auto_select_seat)
     print("kham_auto_press_add_cart", kham_auto_press_add_cart)
+    print("kham_auto_press_computer_seat", kham_auto_press_computer_seat)
 
     return config_dict
 
@@ -3324,22 +3327,11 @@ def kham_seat_select(url):
     return clicked > 0
 
 
-def kham_add_cart(url):
-    # After seats are selected, auto-press "加入購物車" (#addcart) to advance to
-    # the cart page. Only fire when the required fields are already filled —
-    # seats (#SELECT_COUNT > 0), captcha (#CHK), and login account/password when
-    # the login block is present — otherwise the site shows an alert and we leave
-    # manual entry to the user. The cart is not payment, so this stays within the
-    # bot's scope of "final payment is never submitted".
+def _kham_press_add_cart():
+    # Press "加入購物車" (#addcart) when the captcha (#CHK) and, when shown,
+    # account/password are filled. The caller is responsible for verifying that
+    # seats/quantity are ready (that check is page-specific).
     if not kham_auto_press_add_cart:
-        return False
-
-    # At least one seat must be selected.
-    try:
-        selected = int((driver.find_element(By.CSS_SELECTOR, "#SELECT_COUNT").text or "0").strip() or 0)
-    except Exception:
-        return False
-    if selected <= 0:
         return False
 
     # The captcha must be filled (auto-filled earlier or typed by the user).
@@ -3369,6 +3361,67 @@ def kham_add_cart(url):
         except Exception:
             continue
     return False
+
+
+def kham_add_cart(url):
+    # On UTK0205_.aspx: after seats are selected (#SELECT_COUNT > 0), auto-press
+    # "加入購物車" (#addcart) to advance to the cart page. The cart is not
+    # payment, so this stays within the bot's "final payment is never submitted".
+    try:
+        selected = int((driver.find_element(By.CSS_SELECTOR, "#SELECT_COUNT").text or "0").strip() or 0)
+    except Exception:
+        return False
+    if selected <= 0:
+        return False
+
+    return _kham_press_add_cart()
+
+
+def kham_choice_page(url):
+    # On UTK0201_000.aspx the ticket-area page offers 自行選位 / 電腦配位.
+    # When 電腦配位 is present and enabled, pick it (buyC=2); otherwise keep the
+    # page default 自行選位 (buyC=1). Then select a 票區 via the shared logic.
+    if kham_auto_press_computer_seat:
+        try:
+            driver.execute_script(
+                "if (typeof buyC !== 'undefined' && document.getElementById('BUY_TYPE_2')) { buyC = 2; }"
+            )
+        except Exception:
+            pass
+
+    if kham_area_auto_select_enable:
+        return kham_area_select(url)
+    return False
+
+
+def kham_computer_seat(url):
+    # On UTK0201_001.aspx (電腦配位 result page): fill the ticket quantity
+    # (#AMOUNT) with ticket_number, then press 加入購物車 when ready.
+    # Fill the quantity (張數) when empty.
+    try:
+        amount = driver.find_element(By.CSS_SELECTOR, "#AMOUNT")
+        current = (amount.get_attribute("value") or "").strip()
+        if not current or current == "0":
+            driver.execute_script(
+                "var el = arguments[0], v = arguments[1];"
+                "el.value = v;"
+                "el.dispatchEvent(new Event('change', {bubbles: true}));",
+                amount,
+                str(ticket_number),
+            )
+    except Exception:
+        pass
+
+    # Press 加入購物車 once the quantity is > 0 and captcha/login are ready.
+    try:
+        amount = driver.find_element(By.CSS_SELECTOR, "#AMOUNT")
+        qty = int((amount.get_attribute("value") or "0").strip() or 0)
+    except Exception:
+        return False
+    if qty <= 0:
+        return False
+
+    return _kham_press_add_cart()
 
 
 def _is_driver_closed_error(exc):
@@ -3730,7 +3783,13 @@ def main():
 
             # for kham (寬宏售票) https://kham.com.tw
             if 'kham.com.tw' in url:
-                if 'UTK0201_00.aspx' in url:
+                if 'UTK0201_000.aspx' in url:
+                    # 票區選擇頁，含「自行選位 / 電腦配位」選項。
+                    kham_choice_page(url)
+                elif 'UTK0201_001.aspx' in url:
+                    # 電腦配位結果頁：填張數 + 加入購物車。
+                    kham_computer_seat(url)
+                elif 'UTK0201_00.aspx' in url:
                     if kham_date_auto_select_enable:
                         kham_date_select(url)
                 elif 'UTK0201_.aspx' in url:

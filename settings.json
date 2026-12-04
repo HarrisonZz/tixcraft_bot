@@ -3,7 +3,7 @@
   "homepage1": "https://kktix.com",
   "homepage2": "https://tixcraft.com",
   "browser": "chrome",
-  "browser_debug_address": "",
+  "browser_debug_address": "127.0.0.1:9222",
   "browser1": "chrome",
   "browser2": "firefox",
   "ticket_number": 2,
@@ -46,6 +46,7 @@
       "area_keyword": ""
     },
     "auto_select_seat": true,
-    "auto_press_add_cart": true
+    "auto_press_add_cart": true,
+    "auto_press_computer_seat": true
   }
 }

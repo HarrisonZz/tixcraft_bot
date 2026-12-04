@@ -101,6 +101,7 @@ def get_default_config():
             },
             "auto_select_seat": True,
             "auto_press_add_cart": True,
+            "auto_press_computer_seat": True,
         },
     }
 
@@ -226,6 +227,7 @@ def btn_save_act(slience_mode=False):
             config_dict["kham"].setdefault("area_auto_select", {})
             config_dict["kham"].setdefault("auto_select_seat", True)
             config_dict["kham"].setdefault("auto_press_add_cart", True)
+            config_dict["kham"].setdefault("auto_press_computer_seat", True)
 
             config_dict["kham"]["date_auto_select"]["enable"] = bool(chk_state_date_auto_select.get())
             config_dict["kham"]["date_auto_select"]["date_keyword"] = txt_date_keyword.get().strip()
