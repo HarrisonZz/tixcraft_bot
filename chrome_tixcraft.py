@@ -3396,7 +3396,8 @@ def kham_choice_page(url):
 
 def kham_computer_seat(url):
     # On UTK0201_001.aspx (電腦配位 result page): fill the ticket quantity
-    # (#AMOUNT) with ticket_number, then press 加入購物車 when ready.
+    # (#AMOUNT) with ticket_number, auto-fill the captcha (#CHK), then press
+    # 加入購物車 when ready.
     # Fill the quantity (張數) when empty.
     try:
         amount = driver.find_element(By.CSS_SELECTOR, "#AMOUNT")
@@ -3411,6 +3412,13 @@ def kham_computer_seat(url):
             )
     except Exception:
         pass
+
+    # Optionally auto-recognize / auto-fill the verification code (#CHK) shown
+    # next to the login block on this page (same #chk_pic / #CHK elements as
+    # UTK0205_.aspx). Only try while the input is empty.
+    if (captcha_assist_enabled or captcha_auto_ocr_enabled) and _kham_captcha_input_empty(driver):
+        if not _run_kham_captcha_assist(driver):
+            print("KHAM CAPTCHA assist did not fill the code; continuing with manual entry")
 
     # Press 加入購物車 once the quantity is > 0 and captcha/login are ready.
     try:

@@ -1354,12 +1354,13 @@ class SeleniumIntegrationTests(unittest.TestCase):
         bot.kham_auto_press_add_cart = True
         bot.ticket_number = "2"
         self.driver.get(f"{self.base_url}/application/UTK02/UTK0201_001.aspx")
-        self.driver.execute_script(
-            "document.getElementById('CHK').value='ABCD';"
-            "document.getElementById('LOGIN_ID').value='user';"
-            "document.getElementById('LOGIN_PWD').value='pass';"
-        )
-        self.assertTrue(bot.kham_computer_seat(self.driver.current_url))
+        with patch.object(bot, "captcha_assist_enabled", False), patch.object(bot, "captcha_auto_ocr_enabled", False):
+            self.driver.execute_script(
+                "document.getElementById('CHK').value='ABCD';"
+                "document.getElementById('LOGIN_ID').value='user';"
+                "document.getElementById('LOGIN_PWD').value='pass';"
+            )
+            self.assertTrue(bot.kham_computer_seat(self.driver.current_url))
         self.assertEqual(
             self.driver.execute_script("return document.getElementById('AMOUNT').value;"),
             "2",
@@ -1373,8 +1374,9 @@ class SeleniumIntegrationTests(unittest.TestCase):
         bot.kham_auto_press_add_cart = True
         bot.ticket_number = "2"
         self.driver.get(f"{self.base_url}/application/UTK02/UTK0201_001.aspx")
-        # Quantity gets filled, but without captcha/login the cart is not pressed.
-        self.assertFalse(bot.kham_computer_seat(self.driver.current_url))
+        with patch.object(bot, "captcha_assist_enabled", False), patch.object(bot, "captcha_auto_ocr_enabled", False):
+            # Quantity gets filled, but without captcha/login the cart is not pressed.
+            self.assertFalse(bot.kham_computer_seat(self.driver.current_url))
         self.assertEqual(
             self.driver.execute_script("return document.getElementById('AMOUNT').value;"),
             "2",
@@ -1382,6 +1384,16 @@ class SeleniumIntegrationTests(unittest.TestCase):
         self.assertIsNone(
             self.driver.execute_script("return document.body.getAttribute('data-kham-cart');")
         )
+
+    def test_kham_computer_seat_invokes_captcha_assist(self):
+        bot.kham_auto_press_add_cart = False
+        bot.ticket_number = "2"
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0201_001.aspx")
+        with patch.object(bot, "captcha_assist_enabled", True), patch.object(bot, "captcha_auto_ocr_enabled", False), \
+             patch.object(bot, "_kham_captcha_input_empty", return_value=True), \
+             patch.object(bot, "_run_kham_captcha_assist", return_value=True) as mock_assist:
+            bot.kham_computer_seat(self.driver.current_url)
+            mock_assist.assert_called_once_with(bot.driver)
 
     def test_urbtix_and_cityline_area_select_modes(self):
         bot.kktix_area_keyword = ""
