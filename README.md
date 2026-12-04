@@ -49,7 +49,7 @@ https://youtu.be/U6xGBofx-O8
 # attach to an already-open Chrome (skip the Cloudflare loop)
 If the Chrome that the bot launches keeps getting stuck on the Cloudflare challenge, you can open Chrome yourself, log in / pass Cloudflare manually, and then let the bot take over that same window:
 
-> **GUI shortcut (`settings.py`)**: Select `https://kktix.com` or `https://tixcraft.com` and click **`Open Browser`** — it automatically pauses the bot, fills `127.0.0.1:9222`, and launches Chrome with a dedicated profile. Once you finish logging in, click **`Run`** (or **`Resume`** if the bot is already running) to hand control back to the bot. Or skip `Open Browser` and click **`Run`** directly to launch a fresh browser.
+> **GUI shortcut (`settings.py`)**: Select `https://kktix.com`, `https://tixcraft.com` or `https://kham.com.tw/` and click **`Open Browser`** — it automatically pauses the bot, fills `127.0.0.1:9222`, and launches Chrome with a dedicated profile. Once you finish logging in, click **`Run`** (or **`Resume`** if the bot is already running) to hand control back to the bot. Or skip `Open Browser` and click **`Run`** directly to launch a fresh browser.
 
 1. Quit the bot (and any Chrome it launched).
 2. Start Chrome from a terminal with remote debugging enabled. **You must pass a dedicated `--user-data-dir`** (modern Chrome refuses to open port `9222` on the default user profile or merges into an existing normal Chrome window):
@@ -85,7 +85,7 @@ If the Chrome that the bot launches keeps getting stuck on the Cloudflare challe
      # macOS / Linux
      curl -s http://127.0.0.1:9222/json/version
      ```
-3. In that Chrome window, open your target site (e.g. `https://tixcraft.com` or `https://kktix.com`), log in if needed and solve any Cloudflare challenge manually. *(Your login session and cookies are preserved in `tixcraft-chrome-profile` for future runs.)*
+3. In that Chrome window, open your target site (e.g. `https://tixcraft.com`, `https://kktix.com` or `https://kham.com.tw/`), log in if needed and solve any Cloudflare challenge manually. *(Your login session and cookies are preserved in `tixcraft-chrome-profile` for future runs.)*
 4. Set `browser_debug_address` in `settings.json` to `127.0.0.1:9222` (or fill in the "Attach Chrome (debug addr)" field in `settings.py`), then run:
    ```bash
    uv run chrome_tixcraft.py
