@@ -1,9 +1,9 @@
 {
-  "homepage": "https://kktix.com",
+  "homepage": "https://kham.com.tw/",
   "homepage1": "https://kktix.com",
   "homepage2": "https://tixcraft.com",
   "browser": "chrome",
-  "browser_debug_address": "127.0.0.1:9222",
+  "browser_debug_address": "",
   "browser1": "chrome",
   "browser2": "firefox",
   "ticket_number": 2,
@@ -33,5 +33,19 @@
     "area_keyword": "",
     "area_exclude_keyword": "",
     "answer_dictionary": ""
+  },
+  "kham": {
+    "date_auto_select": {
+      "enable": true,
+      "mode": "from top to bottom",
+      "date_keyword": ""
+    },
+    "area_auto_select": {
+      "enable": true,
+      "mode": "from top to bottom",
+      "area_keyword": ""
+    },
+    "auto_select_seat": true,
+    "auto_press_add_cart": true
   }
 }

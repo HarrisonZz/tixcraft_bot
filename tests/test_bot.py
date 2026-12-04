@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # encoding=utf-8
+import datetime
 import http.server
 import json
 import os
@@ -83,6 +84,14 @@ class MockTicketingHandler(http.server.BaseHTTPRequestHandler):
                   </div>
                 </body></html>
                 """
+            )
+            return
+
+        if path == "/activity/game/26_presale":
+            MockTicketingHandler.refresh_hits += 1
+            sale_time = (datetime.datetime.now() + datetime.timedelta(seconds=3)).strftime("%Y/%m/%d %H:%M:%S")
+            self._send_html(
+                "<html><body><div id='gameList'><p>售票時間：" + sale_time + "</p></div></body></html>"
             )
             return
 
@@ -383,6 +392,115 @@ class MockTicketingHandler(http.server.BaseHTTPRequestHandler):
             )
             return
 
+        # ---- KHAM (寬宏售票) mock pages ----
+        if path == "/application/UTK02/UTK0201_.aspx":
+            self._send_html(
+                """
+                <html><body>
+                  <button id="GO_BUY2" class="red" onclick="document.body.setAttribute('data-kham-buy','2')">立即購票</button>
+                  <button id="GO_BUY" class="red" onclick="document.body.setAttribute('data-kham-buy','1')">我要購票</button>
+                </body></html>
+                """
+            )
+            return
+
+        if path == "/application/UTK02/UTK0201_00.aspx":
+            self._send_html(
+                """
+                <html><body>
+                  <table class="eventTABLE">
+                    <tbody>
+                      <tr><th>活動日期</th><th>地點</th><th>票價</th><th>訂購</th></tr>
+                      <tr>
+                        <td>2027/02/27(六)17:00</td><td>高雄巨蛋</td><td>2880</td>
+                        <td><button class="red" onclick="document.body.setAttribute('data-kham-date','d1')">立即訂購</button></td>
+                      </tr>
+                      <tr>
+                        <td>2027/02/28(日)17:00</td><td>高雄巨蛋</td><td>2880</td>
+                        <td><button class="red" onclick="document.body.setAttribute('data-kham-date','d2')">立即訂購</button></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </body></html>
+                """
+            )
+            return
+
+        if path == "/application/UTK02/UTK0204_.aspx":
+            self._send_html(
+                """
+                <html><body>
+                  <table id="salesTable">
+                    <tbody>
+                      <tr><td>顏色</td><td>票區</td><td>票價</td><td>空位</td></tr>
+                      <tr class="status_tr Soldout" id="AREA_SOLD" onclick="document.body.setAttribute('data-kham-area','AREA_SOLD')">
+                        <td></td>
+                        <td data-title="票區：">已售完區800元</td>
+                        <td data-title="票價：">800</td>
+                        <td data-title="空位：">已售完</td>
+                      </tr>
+                      <tr class="status_tr" id="AREA_A" onclick="document.body.setAttribute('data-kham-area','AREA_A')">
+                        <td></td>
+                        <td data-title="票區：">2樓紅區4680元</td>
+                        <td data-title="票價：">4,680</td>
+                        <td data-title="空位：">20</td>
+                      </tr>
+                      <tr class="status_tr" id="AREA_B" onclick="document.body.setAttribute('data-kham-area','AREA_B')">
+                        <td></td>
+                        <td data-title="票區：">平面特區3880元</td>
+                        <td data-title="票價：">3,880</td>
+                        <td data-title="空位：">熱賣中</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </body></html>
+                """
+            )
+            return
+
+        if path == "/application/UTK02/UTK0205_.aspx":
+            self._send_html(
+                """
+                <html><body>
+                  <script>var currType = 'P1TYPE'; var currTypeName = '全票';</script>
+                  <span id="SELECT_COUNT">0</span>
+                  <div class="ticket">
+                    <button class="green" onclick="document.body.setAttribute('data-kham-type','t1')">全票-NT$4680<div>0</div></button>
+                    <button class="yellow" onclick="document.body.setAttribute('data-kham-type','t2')">身障票-NT$400<div>0</div></button>
+                  </div>
+                  <table id="TBL">
+                    <tbody>
+                      <tr>
+                        <td class="empty up" title="平面座位區-10排-12號" onclick="khamSel(this,'r10-12')"></td>
+                        <td class="people up"></td>
+                        <td class="empty left" title="平面座位區-10排-14號" onclick="khamSel(this,'r10-14')"></td>
+                      </tr>
+                      <tr>
+                        <td class="empty up" title="平面座位區-11排-10號" onclick="khamSel(this,'r11-10')"></td>
+                        <td class="empty up" title="平面座位區-11排-11號" onclick="khamSel(this,'r11-11')"></td>
+                        <td class="empty up" title="平面座位區-11排-12號" onclick="khamSel(this,'r11-12')"></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                  <input type="text" id="LOGIN_ID" value="" />
+                  <input type="password" id="LOGIN_PWD" value="" />
+                  <input type="text" id="CHK" value="" />
+                  <a href="javascript:;" id="addcart"><button class="red" onclick="document.body.setAttribute('data-kham-cart','1')">加入購物車</button></a>
+                  <script>
+                    function khamSel(el, id) {
+                      el.className = 'empty selected up';
+                      var c = document.getElementById('SELECT_COUNT');
+                      c.textContent = String(parseInt(c.textContent || '0', 10) + 1);
+                      var prev = document.body.getAttribute('data-kham-seats') || '';
+                      document.body.setAttribute('data-kham-seats', prev + (prev ? ',' : '') + id);
+                      document.body.setAttribute('data-kham-seat', id);
+                    }
+                  </script>
+                </body></html>
+                """
+            )
+            return
+
         self.send_response(404)
         self.end_headers()
 
@@ -426,6 +544,64 @@ class UnitTests(unittest.TestCase):
             self.assertEqual(cfg["homepage"], "https://tixcraft.com")
             self.assertEqual(cfg["browser"], "chrome")
             self.assertEqual(cfg["ticket_number"], 2)
+            self.assertIn("kham", cfg)
+            self.assertTrue(cfg["kham"]["date_auto_select"]["enable"])
+            self.assertTrue(cfg["kham"]["area_auto_select"]["enable"])
+            self.assertTrue(cfg["kham"]["auto_select_seat"])
+            self.assertTrue(cfg["kham"]["auto_press_add_cart"])
+
+    def test_load_config_reads_kham_section(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_path = os.path.join(tmpdir, "settings.json")
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "homepage": "https://kham.com.tw/",
+                        "browser": "chrome",
+                        "ticket_number": 2,
+                        "kham": {
+                            "date_auto_select": {"enable": True, "mode": "from bottom to top", "date_keyword": "02/28"},
+                            "area_auto_select": {"enable": True, "mode": "random", "area_keyword": "特區"},
+                            "auto_select_seat": False,
+                            "auto_press_add_cart": False,
+                        },
+                    },
+                    f,
+                )
+            bot.load_config(cfg_path)
+            self.assertEqual(bot.kham_date_keyword, "02/28")
+            self.assertEqual(bot.kham_date_auto_select_mode, "from bottom to top")
+            self.assertEqual(bot.kham_area_keyword, "特區")
+            self.assertEqual(bot.kham_area_auto_select_mode, "random")
+            self.assertFalse(bot.kham_auto_select_seat)
+            self.assertFalse(bot.kham_auto_press_add_cart)
+
+    def test_kham_extract_seat_row(self):
+        self.assertEqual(bot._kham_extract_seat_row("平面座位區-10排-12號"), "10")
+        self.assertEqual(bot._kham_extract_seat_row("第11排第5號"), "11")
+        self.assertIsNone(bot._kham_extract_seat_row(""))
+        self.assertIsNone(bot._kham_extract_seat_row("沒有排號"))
+
+    def test_kham_extract_seat_number_and_consecutive_run(self):
+        self.assertEqual(bot._kham_extract_seat_number("平面座位區-10排-12號"), 12)
+        self.assertIsNone(bot._kham_extract_seat_number("平面座位區-10排"))
+        self.assertIsNone(bot._kham_extract_seat_number(""))
+
+        # 10, 11, 12 are consecutive; 14 is separate.
+        self.assertEqual(
+            bot._kham_longest_consecutive_run([(12, "a"), (10, "b"), (11, "c"), (14, "d")]),
+            ["b", "c", "a"],
+        )
+        # No consecutive pair: the first (lowest) seat wins.
+        self.assertEqual(
+            bot._kham_longest_consecutive_run([(12, "a"), (10, "b"), (14, "d")]),
+            ["b"],
+        )
+        # None seat numbers are ignored.
+        self.assertEqual(
+            bot._kham_longest_consecutive_run([(1, "x"), (2, "y"), (None, "z")]),
+            ["x", "y"],
+        )
 
     def test_helper_functions(self):
         self.assertEqual(bot.find_between("abc【XYZ】def", "【", "】"), "XYZ")
@@ -446,6 +622,27 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(bot._select_target_index(3, bot.CONST_FROM_BOTTOM_TO_TOP), 2)
         idx = bot._select_target_index(3, bot.CONST_RANDOM)
         self.assertIn(idx, (0, 1, 2))
+
+    def test_tixcraft_parse_sale_datetime(self):
+        self.assertEqual(
+            bot._tixcraft_parse_sale_datetime("售票時間：2026/12/01 (二) 12:00"),
+            bot.datetime(2026, 12, 1, 12, 0, 0),
+        )
+        self.assertEqual(
+            bot._tixcraft_parse_sale_datetime("2026-12-31 23:59:59"),
+            bot.datetime(2026, 12, 31, 23, 59, 59),
+        )
+        self.assertEqual(
+            bot._tixcraft_parse_sale_datetime("2026/01/02"),
+            bot.datetime(2026, 1, 2, 0, 0, 0),
+        )
+        self.assertIsNone(bot._tixcraft_parse_sale_datetime(""))
+        self.assertIsNone(bot._tixcraft_parse_sale_datetime("no date or time here"))
+
+    def test_tixcraft_wait_until_sale_time_past_returns_immediately(self):
+        start = datetime.datetime.now()
+        bot._tixcraft_wait_until_sale_time(bot.datetime.now() - datetime.timedelta(seconds=1))
+        self.assertLess((datetime.datetime.now() - start).total_seconds(), 0.5)
 
     def test_driver_closed_error_detection(self):
         self.assertTrue(bot._is_driver_closed_error(Exception("invalid session id")))
@@ -807,6 +1004,24 @@ class SeleniumIntegrationTests(unittest.TestCase):
         self.assertFalse(bot.area_auto_select(self.driver.current_url))
         self.assertGreater(MockTicketingHandler.refresh_hits, hits_before)
 
+    def test_tixcraft_date_not_on_sale_waits_for_sale_time(self):
+        # When the date page advertises a future sale time, the bot should wait
+        # until that time instead of refreshing continuously.
+        bot.date_keyword = ""
+        bot.date_auto_select_mode = bot.CONST_FROM_TOP_TO_BOTTOM
+        MockTicketingHandler.refresh_hits = 0
+        self.driver.get(f"{self.base_url}/activity/game/26_presale")
+        hits_before = MockTicketingHandler.refresh_hits
+
+        start = datetime.datetime.now()
+        self.assertFalse(bot.date_auto_select(self.driver.current_url))
+        elapsed = (datetime.datetime.now() - start).total_seconds()
+
+        # It waited for the sale time (set to now + 3s) instead of refreshing instantly.
+        self.assertGreaterEqual(elapsed, 2.0)
+        # After the sale time is reached, a single refresh is performed.
+        self.assertGreater(MockTicketingHandler.refresh_hits, hits_before)
+
     def test_tixcraft_ticket_fill_agree_and_focus_verify_code(self):
         bot.auto_press_confirm_button_enabled = False
         bot.ticket_number = "2"
@@ -856,6 +1071,188 @@ class SeleniumIntegrationTests(unittest.TestCase):
         bot.fami_date_auto_select(self.driver.current_url)
         clicked = self.driver.execute_script("return document.body.getAttribute('data-clicked');")
         self.assertEqual(clicked, "d2")
+
+    def test_kham_product_detail_clicks_buy(self):
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0201_.aspx")
+        self.assertTrue(bot.kham_product_detail(self.driver.current_url))
+        # #GO_BUY2 (立即購票) is preferred over #GO_BUY (我要購票).
+        self.assertEqual(
+            self.driver.execute_script("return document.body.getAttribute('data-kham-buy');"),
+            "2",
+        )
+
+    def test_kham_date_select_modes_and_keyword(self):
+        bot.kham_date_keyword = ""
+        bot.kham_date_auto_select_mode = bot.CONST_FROM_TOP_TO_BOTTOM
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0201_00.aspx")
+        self.assertTrue(bot.kham_date_select(self.driver.current_url))
+        self.assertEqual(self.driver.execute_script("return document.body.getAttribute('data-kham-date');"), "d1")
+
+        bot.kham_date_auto_select_mode = bot.CONST_FROM_BOTTOM_TO_TOP
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0201_00.aspx")
+        self.assertTrue(bot.kham_date_select(self.driver.current_url))
+        self.assertEqual(self.driver.execute_script("return document.body.getAttribute('data-kham-date');"), "d2")
+
+        bot.kham_date_keyword = "02/28"
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0201_00.aspx")
+        self.assertTrue(bot.kham_date_select(self.driver.current_url))
+        self.assertEqual(self.driver.execute_script("return document.body.getAttribute('data-kham-date');"), "d2")
+        bot.kham_date_keyword = ""
+
+    def test_kham_area_select_skips_soldout_and_keyword(self):
+        bot.kham_area_keyword = ""
+        bot.kham_area_auto_select_mode = bot.CONST_FROM_TOP_TO_BOTTOM
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0204_.aspx")
+        self.assertTrue(bot.kham_area_select(self.driver.current_url))
+        # First available area (sold-out row is skipped).
+        self.assertEqual(self.driver.execute_script("return document.body.getAttribute('data-kham-area');"), "AREA_A")
+
+        bot.kham_area_keyword = "平面特"
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0204_.aspx")
+        self.assertTrue(bot.kham_area_select(self.driver.current_url))
+        self.assertEqual(self.driver.execute_script("return document.body.getAttribute('data-kham-area');"), "AREA_B")
+
+        # Non-matching keyword returns False without clicking.
+        bot.kham_area_keyword = "不存在區"
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0204_.aspx")
+        self.assertFalse(bot.kham_area_select(self.driver.current_url))
+        bot.kham_area_keyword = ""
+
+    def test_kham_quantity_selects_ticket_type(self):
+        # Disable CAPTCHA assist so the test does not wait for a #chk_pic image.
+        with patch.object(bot, "captcha_assist_enabled", False), patch.object(bot, "captcha_auto_ocr_enabled", False):
+            bot.kham_area_keyword = ""
+            self.driver.get(f"{self.base_url}/application/UTK02/UTK0205_.aspx")
+            self.assertTrue(bot.kham_quantity(self.driver.current_url))
+            self.assertEqual(self.driver.execute_script("return document.body.getAttribute('data-kham-type');"), "t1")
+
+            bot.kham_area_keyword = "身障"
+            self.driver.get(f"{self.base_url}/application/UTK02/UTK0205_.aspx")
+            self.assertTrue(bot.kham_quantity(self.driver.current_url))
+            self.assertEqual(self.driver.execute_script("return document.body.getAttribute('data-kham-type');"), "t2")
+            bot.kham_area_keyword = ""
+
+    def test_kham_quantity_invokes_captcha_assist(self):
+        bot.kham_area_keyword = ""
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0205_.aspx")
+        with patch.object(bot, "captcha_assist_enabled", True), patch.object(bot, "captcha_auto_ocr_enabled", False), \
+             patch.object(bot, "_kham_captcha_input_empty", return_value=True), \
+             patch.object(bot, "_run_kham_captcha_assist", return_value=True) as mock_assist:
+            bot.kham_quantity(self.driver.current_url)
+            mock_assist.assert_called_once_with(bot.driver)
+
+    def test_kham_quantity_skips_captcha_when_input_not_empty(self):
+        bot.kham_area_keyword = ""
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0205_.aspx")
+        with patch.object(bot, "captcha_assist_enabled", True), patch.object(bot, "captcha_auto_ocr_enabled", False), \
+             patch.object(bot, "_kham_captcha_input_empty", return_value=False), \
+             patch.object(bot, "_run_kham_captcha_assist") as mock_assist:
+            bot.kham_quantity(self.driver.current_url)
+            mock_assist.assert_not_called()
+
+    def test_kham_seat_select_picks_available_seats(self):
+        bot.kham_auto_select_seat = True
+        bot.ticket_number = "2"
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0205_.aspx")
+        self.assertTrue(bot.kham_seat_select(self.driver.current_url))
+        # Only two seats should be selected, and they should be consecutive (連號)
+        # in the same 排: row 11 seats 10 and 11, even though row 10 appears
+        # first in the DOM and its seats (12, 14) are not consecutive.
+        self.assertEqual(
+            self.driver.execute_script("return document.getElementById('SELECT_COUNT').textContent;"),
+            "2",
+        )
+        self.assertEqual(
+            self.driver.execute_script("return document.body.getAttribute('data-kham-seats');"),
+            "r11-10,r11-11",
+        )
+        # Re-running must not over-select beyond ticket_number.
+        self.assertFalse(bot.kham_seat_select(self.driver.current_url))
+        self.assertEqual(
+            self.driver.execute_script("return document.getElementById('SELECT_COUNT').textContent;"),
+            "2",
+        )
+
+    def test_kham_seat_select_skips_when_disabled(self):
+        bot.kham_auto_select_seat = False
+        bot.ticket_number = "2"
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0205_.aspx")
+        self.assertFalse(bot.kham_seat_select(self.driver.current_url))
+        self.assertEqual(
+            self.driver.execute_script("return document.getElementById('SELECT_COUNT').textContent;"),
+            "0",
+        )
+
+    def test_kham_seat_select_respects_already_selected(self):
+        bot.kham_auto_select_seat = True
+        bot.ticket_number = "3"
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0205_.aspx")
+        # Simulate one seat already selected.
+        self.driver.execute_script(
+            "var t=document.querySelector('#TBL td.empty'); t.className='empty selected up';"
+            "document.getElementById('SELECT_COUNT').textContent='1';"
+        )
+        self.assertTrue(bot.kham_seat_select(self.driver.current_url))
+        self.assertEqual(
+            self.driver.execute_script("return document.getElementById('SELECT_COUNT').textContent;"),
+            "3",
+        )
+
+    def test_kham_add_cart_presses_when_ready(self):
+        bot.kham_auto_press_add_cart = True
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0205_.aspx")
+        # Fill seats, captcha and login so the cart button can be pressed.
+        self.driver.execute_script(
+            "document.getElementById('SELECT_COUNT').textContent='2';"
+            "document.getElementById('CHK').value='ABCD';"
+            "document.getElementById('LOGIN_ID').value='user';"
+            "document.getElementById('LOGIN_PWD').value='pass';"
+        )
+        self.assertTrue(bot.kham_add_cart(self.driver.current_url))
+        self.assertEqual(
+            self.driver.execute_script("return document.body.getAttribute('data-kham-cart');"),
+            "1",
+        )
+
+    def test_kham_add_cart_requires_seat_captcha_and_login(self):
+        bot.kham_auto_press_add_cart = True
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0205_.aspx")
+
+        # No seat selected -> no press.
+        self.assertFalse(bot.kham_add_cart(self.driver.current_url))
+
+        # Seat selected but captcha empty -> no press.
+        self.driver.execute_script(
+            "document.getElementById('SELECT_COUNT').textContent='2';"
+            "document.getElementById('LOGIN_ID').value='user';"
+            "document.getElementById('LOGIN_PWD').value='pass';"
+        )
+        self.assertFalse(bot.kham_add_cart(self.driver.current_url))
+
+        # Captcha filled but login empty -> no press.
+        self.driver.execute_script(
+            "document.getElementById('CHK').value='ABCD';"
+            "document.getElementById('LOGIN_ID').value='';"
+            "document.getElementById('LOGIN_PWD').value='';"
+        )
+        self.assertFalse(bot.kham_add_cart(self.driver.current_url))
+        self.assertIsNone(
+            self.driver.execute_script("return document.body.getAttribute('data-kham-cart');")
+        )
+
+    def test_kham_add_cart_skips_when_disabled(self):
+        bot.kham_auto_press_add_cart = False
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0205_.aspx")
+        self.driver.execute_script(
+            "document.getElementById('SELECT_COUNT').textContent='2';"
+            "document.getElementById('CHK').value='ABCD';"
+            "document.getElementById('LOGIN_ID').value='user';"
+            "document.getElementById('LOGIN_PWD').value='pass';"
+        )
+        self.assertFalse(bot.kham_add_cart(self.driver.current_url))
+        self.assertIsNone(
+            self.driver.execute_script("return document.body.getAttribute('data-kham-cart');")
+        )
 
     def test_urbtix_and_cityline_area_select_modes(self):
         bot.kktix_area_keyword = ""

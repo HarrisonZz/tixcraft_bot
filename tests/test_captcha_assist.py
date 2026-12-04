@@ -129,7 +129,7 @@ class CaptchaAssistTests(unittest.TestCase):
         driver = MagicMock()
 
         self.assertFalse(assist.run(driver))
-        capture.assert_called_once_with(driver)
+        capture.assert_called_once_with(driver, None)
         prompt.assert_called_once_with(b"image", 10)
         fill.assert_not_called()
 
@@ -209,6 +209,43 @@ class CaptchaAssistTests(unittest.TestCase):
 
         self.assertTrue(assist.run(MagicMock()))
         prompt.assert_called_once_with(b"image", 10)
+
+    def test_capture_uses_custom_selectors(self):
+        driver = MagicMock()
+        driver.find_element.side_effect = NoSuchElementException()
+
+        self.assertIsNone(
+            captcha_assist.capture_captcha_image(driver, captcha_assist.KHAM_CAPTCHA_IMAGE_SELECTORS)
+        )
+        self.assertEqual(driver.find_element.call_count, len(captcha_assist.KHAM_CAPTCHA_IMAGE_SELECTORS))
+
+    def test_fill_uses_custom_selector(self):
+        driver = MagicMock()
+        verify_input = driver.find_element.return_value
+        verify_input.get_attribute.return_value = "AB12"
+
+        self.assertTrue(captcha_assist.fill_captcha(driver, "AB12", captcha_assist.KHAM_VERIFY_CODE_SELECTOR))
+        driver.find_element.assert_called_once()
+
+    @patch("captcha_assist.fill_captcha", return_value=True)
+    @patch("captcha_assist.prompt_user_for_code")
+    @patch("captcha_assist.recognize_captcha", return_value="AB12")
+    @patch("captcha_assist.capture_captcha_image", return_value=b"image")
+    def test_run_passes_custom_selectors(self, capture, recognize, prompt, fill):
+        assist = captcha_assist.CaptchaAssist(
+            timeout_s=10,
+            max_retries=3,
+            auto_ocr=True,
+            prompt_enabled=True,
+            image_selectors=captcha_assist.KHAM_CAPTCHA_IMAGE_SELECTORS,
+            input_selector=captcha_assist.KHAM_VERIFY_CODE_SELECTOR,
+        )
+
+        self.assertTrue(assist.run(MagicMock()))
+        capture.assert_called_once()
+        self.assertEqual(capture.call_args[0][1], captcha_assist.KHAM_CAPTCHA_IMAGE_SELECTORS)
+        fill.assert_called_once()
+        self.assertEqual(fill.call_args[0][2], captcha_assist.KHAM_VERIFY_CODE_SELECTOR)
 
 
 if __name__ == "__main__":

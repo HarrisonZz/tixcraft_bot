@@ -31,15 +31,30 @@ CAPTCHA_IMAGE_SELECTORS = (
     'img[src*="/captcha"]',
 )
 VERIFY_CODE_SELECTOR = "#TicketForm_verifyCode"
+
+# KHAM (寬宏售票) uses a different captcha element on its seat page
+# (UTK0205_.aspx): the image is `#chk_pic` (loaded via data-captcha-url
+# `/pic.aspx?TYPE=UTK0205`) and the input is `#CHK`.
+KHAM_CAPTCHA_IMAGE_SELECTORS = (
+    "#chk_pic",
+    'img[data-captcha-url]',
+)
+KHAM_VERIFY_CODE_SELECTOR = "#CHK"
+
 RETRY_DELAY_S = 0.25
 CAPTCHA_CODE_MIN_LENGTH = 4
 CAPTCHA_CODE_MAX_LENGTH = 6
 CAPTCHA_CODE_PATTERN = re.compile(r"^[A-Za-z0-9]+$")
 
 
-def capture_captcha_image(driver) -> Optional[bytes]:
-    """Capture the first usable CAPTCHA image element as PNG bytes."""
-    for selector in CAPTCHA_IMAGE_SELECTORS:
+def capture_captcha_image(driver, selectors=None) -> Optional[bytes]:
+    """Capture the first usable CAPTCHA image element as PNG bytes.
+
+    ``selectors`` defaults to :data:`CAPTCHA_IMAGE_SELECTORS`; pass a custom
+    tuple (e.g. :data:`KHAM_CAPTCHA_IMAGE_SELECTORS`) for other sites.
+    """
+    effective_selectors = selectors or CAPTCHA_IMAGE_SELECTORS
+    for selector in effective_selectors:
         try:
             image_element = driver.find_element(By.CSS_SELECTOR, selector)
             # Scroll above bottom overlays and prefer direct canvas pixel readback
@@ -316,13 +331,18 @@ def prompt_user_for_code(image_bytes: bytes, timeout_s: int) -> Optional[str]:
     return code.strip() if isinstance(code, str) and code.strip() else None
 
 
-def fill_captcha(driver, code: str) -> bool:
-    """Fill the verification input and confirm that its value matches the code."""
+def fill_captcha(driver, code: str, selector=None) -> bool:
+    """Fill the verification input and confirm that its value matches the code.
+
+    ``selector`` defaults to :data:`VERIFY_CODE_SELECTOR`; pass a custom
+    selector (e.g. :data:`KHAM_VERIFY_CODE_SELECTOR`) for other sites.
+    """
     if not code:
         return False
 
+    effective_selector = selector or VERIFY_CODE_SELECTOR
     try:
-        verify_input = driver.find_element(By.CSS_SELECTOR, VERIFY_CODE_SELECTOR)
+        verify_input = driver.find_element(By.CSS_SELECTOR, effective_selector)
         try:
             verify_input.click()
             verify_input.clear()
@@ -349,11 +369,14 @@ class CaptchaAssist:
     """Coordinate CAPTCHA capture, OCR/human recognition, and input filling."""
 
     def __init__(self, timeout_s: int = 60, max_retries: int = 3,
-                 auto_ocr: bool = False, prompt_enabled: bool = True):
+                 auto_ocr: bool = False, prompt_enabled: bool = True,
+                 image_selectors=None, input_selector=None):
         self.timeout_s = max(int(timeout_s), 1)
         self.max_retries = max(int(max_retries), 1)
         self.auto_ocr = bool(auto_ocr)
         self.prompt_enabled = bool(prompt_enabled)
+        self.image_selectors = image_selectors
+        self.input_selector = input_selector
 
     def run(self, driver) -> bool:
         """Chain capture, recognition and fill, retrying transient failures.
@@ -369,7 +392,7 @@ class CaptchaAssist:
         control back to the user. The order form is never submitted here.
         """
         for attempt in range(1, self.max_retries + 1):
-            image_bytes = capture_captcha_image(driver)
+            image_bytes = capture_captcha_image(driver, self.image_selectors)
             if image_bytes is None:
                 logger.warning("CAPTCHA attempt %d/%d: no image captured", attempt, self.max_retries)
                 if attempt < self.max_retries:
@@ -380,7 +403,7 @@ class CaptchaAssist:
                 code = recognize_captcha(image_bytes)
                 if code:
                     logger.info("CAPTCHA attempt %d/%d: OCR recognized '%s'", attempt, self.max_retries, code)
-                    if fill_captcha(driver, code):
+                    if fill_captcha(driver, code, self.input_selector):
                         return True
                     logger.warning("CAPTCHA attempt %d/%d: OCR code '%s' did not fill", attempt, self.max_retries, code)
                 else:
@@ -392,7 +415,7 @@ class CaptchaAssist:
                     logger.info("CAPTCHA attempt %d/%d: no code entered; stopping", attempt, self.max_retries)
                     return False
 
-                if fill_captcha(driver, code):
+                if fill_captcha(driver, code, self.input_selector):
                     return True
                 logger.warning("CAPTCHA attempt %d/%d: input value did not match", attempt, self.max_retries)
 

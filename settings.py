@@ -88,6 +88,20 @@ def get_default_config():
             "area_exclude_keyword": "",
             "answer_dictionary": "",
         },
+        "kham": {
+            "date_auto_select": {
+                "enable": True,
+                "mode": CONST_SELECT_ORDER_DEFAULT,
+                "date_keyword": "",
+            },
+            "area_auto_select": {
+                "enable": True,
+                "mode": CONST_RANDOM,
+                "area_keyword": "",
+            },
+            "auto_select_seat": True,
+            "auto_press_add_cart": True,
+        },
     }
 
 
@@ -205,6 +219,21 @@ def btn_save_act(slience_mode=False):
 
             config_dict["tixcraft"]["date_auto_select"]["mode"] = combo_date_auto_select_mode.get().strip()
             config_dict["tixcraft"]["area_auto_select"]["mode"] = combo_area_auto_select_mode.get().strip()
+
+            # for kham (寬宏售票): reuse the same date/area widgets.
+            config_dict.setdefault("kham", {})
+            config_dict["kham"].setdefault("date_auto_select", {})
+            config_dict["kham"].setdefault("area_auto_select", {})
+            config_dict["kham"].setdefault("auto_select_seat", True)
+            config_dict["kham"].setdefault("auto_press_add_cart", True)
+
+            config_dict["kham"]["date_auto_select"]["enable"] = bool(chk_state_date_auto_select.get())
+            config_dict["kham"]["date_auto_select"]["date_keyword"] = txt_date_keyword.get().strip()
+            config_dict["kham"]["date_auto_select"]["mode"] = combo_date_auto_select_mode.get().strip()
+
+            config_dict["kham"]["area_auto_select"]["enable"] = bool(chk_state_area_auto_select.get())
+            config_dict["kham"]["area_auto_select"]["area_keyword"] = txt_area_keyword.get().strip()
+            config_dict["kham"]["area_auto_select"]["mode"] = combo_area_auto_select_mode.get().strip()
 
             try:
                 prompt_timeout_s = int(txt_captcha_prompt_timeout_s.get().strip())
@@ -444,6 +473,8 @@ def showHideBlocks(all_layout_visible=False):
         show_block_index = 1
     if u'famiticket' in new_homepage:
         show_block_index = 1
+    if u'kham' in new_homepage:
+        show_block_index = 1
 
     # all_layout_visible==true, means enter function when onload().
     #print("all_layout_visible:", all_layout_visible)
@@ -487,7 +518,7 @@ def showHideBlocks(all_layout_visible=False):
         lbl_kktix_answer_dictionary['text'] = ''
 
     if 'btn_open_browser' in globals() and btn_open_browser is not None:
-        if u'kktix' in new_homepage or u'tixcraft' in new_homepage:
+        if u'kktix' in new_homepage or u'tixcraft' in new_homepage or u'kham' in new_homepage:
             btn_open_browser.grid(column=1, row=0)
         else:
             btn_open_browser.grid_remove()
@@ -679,6 +710,22 @@ def MainMenu(root):
             captcha_prompt_timeout_s = config_dict["tixcraft"].get("captcha_prompt_timeout_s", 60)
             captcha_max_retries = config_dict["tixcraft"].get("captcha_max_retries", 3)
 
+        # for ["kham"] (寬宏售票): reuse the date/area widgets.
+        if 'kham' in config_dict and u'kham' in str(homepage or ""):
+            kham_date_cfg = config_dict["kham"].get("date_auto_select", {})
+            date_auto_select_enable = bool(kham_date_cfg.get("enable", True))
+            date_auto_select_mode = str(kham_date_cfg.get("mode", CONST_SELECT_ORDER_DEFAULT)).strip()
+            if date_auto_select_mode not in CONST_SELECT_OPTIONS_ARRAY:
+                date_auto_select_mode = CONST_SELECT_ORDER_DEFAULT
+            date_keyword = str(kham_date_cfg.get("date_keyword", "") or "").strip()
+
+            kham_area_cfg = config_dict["kham"].get("area_auto_select", {})
+            area_auto_select_enable = bool(kham_area_cfg.get("enable", True))
+            area_auto_select_mode = str(kham_area_cfg.get("mode", CONST_SELECT_ORDER_DEFAULT)).strip()
+            if area_auto_select_mode not in CONST_SELECT_OPTIONS_ARRAY:
+                area_auto_select_mode = CONST_SELECT_ORDER_DEFAULT
+            area_keyword = str(kham_area_cfg.get("area_keyword", "") or "").strip()
+
         # output config:
         print("homepage", homepage)
         print("browser", browser)
@@ -721,7 +768,7 @@ def MainMenu(root):
 
     global combo_homepage
     combo_homepage = ttk.Combobox(frame_group_header, state="readonly")
-    combo_homepage['values']= ("https://kktix.com","https://tixcraft.com","https://www.famiticket.com.tw","http://www.urbtix.hk/","https://www.cityline.com/")
+    combo_homepage['values']= ("https://kktix.com","https://tixcraft.com","https://kham.com.tw/","https://www.famiticket.com.tw","http://www.urbtix.hk/","https://www.cityline.com/")
     combo_homepage.set(homepage)
     combo_homepage.bind("<<ComboboxSelected>>", callbackHomepageOnChange)
     combo_homepage.grid(column=1, row=group_row_count, sticky = W)

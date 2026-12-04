@@ -6,7 +6,11 @@ from selenium.webdriver.support.ui import Select
 from selenium.webdriver.chrome.service import Service as ChromeService
 from selenium.webdriver.firefox.service import Service as FirefoxService
 
-from captcha_assist import CaptchaAssist
+from captcha_assist import (
+    CaptchaAssist,
+    KHAM_CAPTCHA_IMAGE_SELECTORS,
+    KHAM_VERIFY_CODE_SELECTOR,
+)
 
 # for close tab.
 from selenium.common.exceptions import NoSuchWindowException
@@ -102,6 +106,18 @@ kktix_area_exclude_keyword = ""
 kktix_answer_dictionary = ""
 kktix_answer_dictionary_list = None
 
+# for kham (寬宏售票 / KHAM Ticket, powered by utiki).
+kham_date_auto_select_enable = True
+kham_date_auto_select_mode = CONST_SELECT_ORDER_DEFAULT
+kham_date_keyword = ""
+
+kham_area_auto_select_enable = True
+kham_area_auto_select_mode = CONST_SELECT_ORDER_DEFAULT
+kham_area_keyword = ""
+
+kham_auto_select_seat = True
+kham_auto_press_add_cart = True
+
 
 def load_config(filepath=None):
     global config_filepath, config_dict
@@ -113,6 +129,9 @@ def load_config(filepath=None):
     global auto_press_confirm_button_enabled
     global kktix_area_auto_select_mode, kktix_area_keyword, kktix_area_exclude_keyword
     global kktix_answer_dictionary, kktix_answer_dictionary_list
+    global kham_date_auto_select_enable, kham_date_auto_select_mode, kham_date_keyword
+    global kham_area_auto_select_enable, kham_area_auto_select_mode, kham_area_keyword
+    global kham_auto_select_seat, kham_auto_press_add_cart
 
     if filepath is not None:
         config_filepath = filepath
@@ -225,6 +244,29 @@ def load_config(filepath=None):
         except (TypeError, ValueError):
             captcha_max_retries = 3
 
+    # for ["kham"] (寬宏售票)
+    kham_date_keyword = ""
+    kham_area_keyword = ""
+    if 'kham' in config_dict:
+        kham_date_cfg = config_dict["kham"].get("date_auto_select", {})
+        kham_date_auto_select_enable = bool(kham_date_cfg.get("enable", True))
+        kham_date_auto_select_mode = str(kham_date_cfg.get("mode", CONST_SELECT_ORDER_DEFAULT)).strip()
+        if kham_date_auto_select_mode not in CONST_SELECT_OPTIONS_ARRAY:
+            kham_date_auto_select_mode = CONST_SELECT_ORDER_DEFAULT
+        if 'date_keyword' in kham_date_cfg and kham_date_cfg["date_keyword"] is not None:
+            kham_date_keyword = str(kham_date_cfg["date_keyword"]).strip()
+
+        kham_area_cfg = config_dict["kham"].get("area_auto_select", {})
+        kham_area_auto_select_enable = bool(kham_area_cfg.get("enable", True))
+        kham_area_auto_select_mode = str(kham_area_cfg.get("mode", CONST_SELECT_ORDER_DEFAULT)).strip()
+        if kham_area_auto_select_mode not in CONST_SELECT_OPTIONS_ARRAY:
+            kham_area_auto_select_mode = CONST_SELECT_ORDER_DEFAULT
+        if 'area_keyword' in kham_area_cfg and kham_area_cfg["area_keyword"] is not None:
+            kham_area_keyword = str(kham_area_cfg["area_keyword"]).strip()
+
+        kham_auto_select_seat = bool(config_dict["kham"].get("auto_select_seat", True))
+        kham_auto_press_add_cart = bool(config_dict["kham"].get("auto_press_add_cart", True))
+
     # entry point
     # 說明：自動開啟第一個的網頁
     if homepage is None or len(str(homepage).strip()) == 0:
@@ -257,6 +299,17 @@ def load_config(filepath=None):
     print("area_auto_select_enable", area_auto_select_enable)
     print("area_auto_select_mode", area_auto_select_mode)
     print("area_keyword", area_keyword)
+
+    # for kham
+    print("==[kham]==")
+    print("kham_date_auto_select_enable", kham_date_auto_select_enable)
+    print("kham_date_auto_select_mode", kham_date_auto_select_mode)
+    print("kham_date_keyword", kham_date_keyword)
+    print("kham_area_auto_select_enable", kham_area_auto_select_enable)
+    print("kham_area_auto_select_mode", kham_area_auto_select_mode)
+    print("kham_area_keyword", kham_area_keyword)
+    print("kham_auto_select_seat", kham_auto_select_seat)
+    print("kham_auto_press_add_cart", kham_auto_press_add_cart)
 
     return config_dict
 
@@ -774,6 +827,104 @@ def tixcraft_redirect(url):
     return False
 
 
+# Tixcraft shows a "售票時間" (sale time) label on pages that are not open for
+# sale yet. When we detect a future sale time we wait for it instead of hammering
+# the page with refreshes.
+
+_tixcraft_sale_time_labels = (
+    u"售票時間", u"開賣時間", u"販售時間", u"售票日期", u"開賣日期",
+    u"啟售時間", u"販賣時間",
+)
+
+_tixcraft_sale_date_re = re.compile(r'\d{4}[/\-]\d{1,2}[/\-]\d{1,2}')
+_tixcraft_sale_time_re = re.compile(r'\d{1,2}:\d{2}(?::\d{2})?')
+
+
+def _tixcraft_parse_sale_datetime(text):
+    # Extract a sale date/time (naive local time) from a short text snippet.
+    # Handles "2026/12/01 (二) 12:00", "2026-12-01 12:00:00", "2026/12/01",
+    # and time-only snippets like "12:00" (interpreted as today).
+    if not text:
+        return None
+
+    date_match = _tixcraft_sale_date_re.search(text)
+    if date_match is None:
+        time_match = _tixcraft_sale_time_re.search(text)
+        if time_match is None:
+            return None
+        now = datetime.now()
+        for fmt in ("%H:%M:%S", "%H:%M"):
+            try:
+                parsed = datetime.strptime(time_match.group(0), fmt)
+                return now.replace(hour=parsed.hour, minute=parsed.minute,
+                                   second=parsed.second, microsecond=0)
+            except ValueError:
+                continue
+        return None
+
+    date_str = date_match.group(0).replace("-", "/")
+    # A weekday like "(二)" may sit between the date and the time.
+    tail = text[date_match.end(): date_match.end() + 40]
+    time_match = _tixcraft_sale_time_re.search(tail)
+    time_str = time_match.group(0) if time_match else ""
+
+    for raw, fmt in (
+        (date_str + " " + time_str, "%Y/%m/%d %H:%M:%S"),
+        (date_str + " " + time_str, "%Y/%m/%d %H:%M"),
+        (date_str, "%Y/%m/%d"),
+    ):
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            return datetime.strptime(raw, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def _tixcraft_get_page_sale_time():
+    # Read the visible page text and look for a sale-time label followed by a
+    # parseable date/time. Returns a naive local datetime, or None when the page
+    # does not advertise a sale time (so callers fall back to their old logic).
+    try:
+        body_text = driver.find_element(By.TAG_NAME, "body").text
+    except Exception:
+        return None
+    if not body_text:
+        return None
+
+    normalized = re.sub(r"\s+", " ", body_text)
+    for label in _tixcraft_sale_time_labels:
+        idx = normalized.find(label)
+        if idx < 0:
+            continue
+        snippet = normalized[idx + len(label): idx + len(label) + 80]
+        sale_time = _tixcraft_parse_sale_datetime(snippet)
+        if sale_time is not None:
+            return sale_time
+    return None
+
+
+def _tixcraft_wait_until_sale_time(sale_time):
+    # Sleep until the sale time in short increments so the pause/resume button
+    # keeps working, instead of refreshing the page continuously.
+    sale_str = sale_time.strftime("%Y/%m/%d %H:%M:%S")
+    print("not on sale yet: waiting until sale time %s" % sale_str)
+    next_log = 0.0
+    while True:
+        remaining = (sale_time - datetime.now()).total_seconds()
+        if remaining <= 0:
+            break
+        if is_bot_paused():
+            time.sleep(0.5)
+            continue
+        if time.time() >= next_log:
+            print("still waiting for sale time %s (%d seconds remaining)" % (sale_str, int(remaining)))
+            next_log = time.time() + 30.0
+        time.sleep(min(remaining, 1.0))
+
+
 def date_auto_select(url):
     parsed = urlparse(url)
     path_parts = [p for p in parsed.path.split("/") if p]
@@ -829,6 +980,17 @@ def date_auto_select(url):
 
         if clicked:
             return True
+
+        # If the page advertises a future sale time (not on sale yet), wait for
+        # that time instead of refreshing continuously.
+        sale_time = _tixcraft_get_page_sale_time()
+        if sale_time is not None and sale_time > datetime.now():
+            _tixcraft_wait_until_sale_time(sale_time)
+            try:
+                driver.refresh()
+            except Exception as exc:
+                pass
+            return False
 
         # auto refresh for date list page when no target button is available yet.
         _date_diag("date page: no clickable target, refreshing (url=%s)" % url)
@@ -929,11 +1091,21 @@ def area_auto_select(url):
 
             # auto refresh for area list page.
             if is_need_refresh:
-                try:
-                    time.sleep(0.3)
-                    driver.refresh()
-                except Exception as exc:
-                    pass
+                # If the page advertises a future sale time (not on sale yet), wait
+                # for that time instead of refreshing continuously.
+                sale_time = _tixcraft_get_page_sale_time()
+                if sale_time is not None and sale_time > datetime.now():
+                    _tixcraft_wait_until_sale_time(sale_time)
+                    try:
+                        driver.refresh()
+                    except Exception as exc:
+                        pass
+                else:
+                    try:
+                        time.sleep(0.3)
+                        driver.refresh()
+                    except Exception as exc:
+                        pass
     return False
 
 '''
@@ -1131,6 +1303,54 @@ def _run_captcha_assist(driver_instance):
         return assist.run(driver_instance)
     except Exception as exc:
         print("CAPTCHA assist failed: %s" % exc)
+        return None
+
+
+def _kham_wait_for_captcha_ready(driver_instance, timeout_s=8):
+    # The KHAM captcha image (#chk_pic) starts as a 1x1 data-URL placeholder and
+    # is replaced asynchronously by the jquery.captcha plugin. Wait until its src
+    # no longer points to a data: URL so capture_captcha_image reads a real image.
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        try:
+            img = driver_instance.find_element(By.CSS_SELECTOR, "#chk_pic")
+            src = (img.get_attribute("src") or "").strip()
+            if src and "data:" not in src:
+                return True
+        except Exception:
+            pass
+        time.sleep(0.25)
+    return False
+
+
+def _kham_captcha_input_empty(driver_instance):
+    # Return True only when the KHAM verification input exists and is empty, so
+    # the 0.1s main loop does not repeatedly clobber a value the user is typing.
+    try:
+        el = driver_instance.find_element(By.CSS_SELECTOR, KHAM_VERIFY_CODE_SELECTOR)
+        return not (el.get_attribute("value") or "").strip()
+    except Exception:
+        return False
+
+
+def _run_kham_captcha_assist(driver_instance):
+    if not (captcha_assist_enabled or captcha_auto_ocr_enabled):
+        return None
+
+    # Any failure must fall back to manual entry; never abort the purchase loop.
+    try:
+        _kham_wait_for_captcha_ready(driver_instance)
+        assist = CaptchaAssist(
+            timeout_s=captcha_prompt_timeout_s,
+            max_retries=captcha_max_retries,
+            auto_ocr=captcha_auto_ocr_enabled,
+            prompt_enabled=captcha_assist_enabled,
+            image_selectors=KHAM_CAPTCHA_IMAGE_SELECTORS,
+            input_selector=KHAM_VERIFY_CODE_SELECTOR,
+        )
+        return assist.run(driver_instance)
+    except Exception as exc:
+        print("KHAM CAPTCHA assist failed: %s" % exc)
         return None
 
 
@@ -2760,6 +2980,397 @@ def facebook_login(url):
     return ret
 
 
+# ==================== KHAM (寬宏售票 / KHAM Ticket) ====================
+# KHAM uses the "utiki" ticketing platform (ASP.NET WebForms). The buy flow is:
+#   1. product detail : UTK0201_.aspx?PRODUCT_ID=...   -> click 我要購票 / 立即購票
+#   2. date/場次 select: UTK0201_00.aspx?PRODUCT_ID=... -> click 立即訂購 button
+#   3. area/票區 select: UTK0204_.aspx?PERFORMANCE_ID=...&PRODUCT_ID=...
+#      (#salesTable tr.status_tr rows; skip sold-out, click row)
+#   4. quantity/seat  : UTK0205_.aspx -> select ticket type (票別); seat picking,
+#      login and captcha stay manual.
+KHAM_BUY_BUTTON_SELECTORS = ("#GO_BUY2", "#GO_BUY")
+KHAM_SOLD_OUT_TEXTS = ("已售完", "售完")
+
+
+def kham_product_detail(url):
+    # Click the "我要購票" / "立即購票" button on the product detail page.
+    ret = False
+    for selector in KHAM_BUY_BUTTON_SELECTORS:
+        try:
+            btn = driver.find_element(By.CSS_SELECTOR, selector)
+            if btn is None:
+                continue
+            if btn.is_enabled():
+                btn.click()
+                ret = True
+            break
+        except Exception:
+            continue
+    return ret
+
+
+def kham_date_select(url):
+    # On UTK0201_00.aspx select a 場次 (session) and click its 立即訂購 button.
+    ret = False
+    rows = None
+    try:
+        rows = driver.find_elements(By.CSS_SELECTOR, "table.eventTABLE tbody tr")
+    except Exception:
+        return False
+
+    candidates = []
+    if rows:
+        for row in rows:
+            # skip the header row (contains <th>)
+            try:
+                if row.find_elements(By.TAG_NAME, "th"):
+                    continue
+            except Exception:
+                continue
+
+            btn = None
+            try:
+                btn = row.find_element(By.CSS_SELECTOR, "button.red")
+            except Exception:
+                continue
+            if btn is None:
+                continue
+            try:
+                if not btn.is_enabled():
+                    continue
+            except Exception:
+                pass
+
+            row_text = ""
+            try:
+                row_text = row.text
+            except Exception:
+                pass
+            candidates.append((row_text, btn))
+
+    if not candidates:
+        return False
+
+    target_btn = None
+    if len(kham_date_keyword) > 0:
+        for row_text, btn in candidates:
+            if kham_date_keyword in row_text:
+                target_btn = btn
+                break
+        if target_btn is None:
+            return False
+    else:
+        idx = _select_target_index(len(candidates), kham_date_auto_select_mode)
+        if idx < 0:
+            return False
+        target_btn = candidates[idx][1]
+
+    try:
+        target_btn.click()
+        ret = True
+    except Exception:
+        ret = False
+    return ret
+
+
+def kham_area_select(url):
+    # On UTK0204_.aspx select a 票區 (price area) that is not sold out.
+    ret = False
+    rows = None
+    try:
+        rows = driver.find_elements(By.CSS_SELECTOR, "#salesTable tr.status_tr")
+    except Exception:
+        return False
+
+    candidates = []
+    if rows:
+        for row in rows:
+            # skip sold-out rows (class "Soldout" and/or 空位 "已售完").
+            cls = ""
+            try:
+                cls = row.get_attribute("class") or ""
+            except Exception:
+                pass
+            if "Soldout" in cls:
+                continue
+
+            avail = ""
+            try:
+                avail_cells = row.find_elements(By.CSS_SELECTOR, 'td[data-title^="空位"]')
+                if avail_cells:
+                    avail = avail_cells[0].text.strip()
+            except Exception:
+                pass
+            if any(txt in avail for txt in KHAM_SOLD_OUT_TEXTS):
+                continue
+
+            name = ""
+            try:
+                name_cells = row.find_elements(By.CSS_SELECTOR, 'td[data-title^="票區"]')
+                if name_cells:
+                    name = name_cells[0].text.strip()
+            except Exception:
+                pass
+            candidates.append((name, row))
+
+    if not candidates:
+        return False
+
+    target_row = None
+    if len(kham_area_keyword) > 0:
+        for name, row in candidates:
+            if kham_area_keyword in name:
+                target_row = row
+                break
+        if target_row is None:
+            return False
+    else:
+        idx = _select_target_index(len(candidates), kham_area_auto_select_mode)
+        if idx < 0:
+            return False
+        target_row = candidates[idx][1]
+
+    try:
+        target_row.click()
+        ret = True
+    except Exception:
+        ret = False
+    return ret
+
+
+def kham_quantity(url):
+    # On UTK0205_.aspx auto-select the ticket type (票別) matching the area
+    # keyword (or the first available type), then optionally auto-fill the
+    # verification code (#CHK) via CAPTCHA assist. Seat picking is handled by
+    # kham_seat_select(); login remains manual (consistent with the rest of the bot).
+    ret = False
+    buttons = None
+    try:
+        buttons = driver.find_elements(By.CSS_SELECTOR, "div.ticket button")
+    except Exception:
+        buttons = None
+
+    candidates = []
+    if buttons:
+        for btn in buttons:
+            try:
+                if not btn.is_enabled():
+                    continue
+            except Exception:
+                pass
+            text = ""
+            try:
+                text = btn.text
+            except Exception:
+                pass
+            candidates.append((text, btn))
+
+    if candidates:
+        target_btn = None
+        if len(kham_area_keyword) > 0:
+            for text, btn in candidates:
+                if kham_area_keyword in text:
+                    target_btn = btn
+                    break
+        if target_btn is None:
+            target_btn = candidates[0][1]
+
+        try:
+            target_btn.click()
+            ret = True
+        except Exception:
+            ret = False
+
+    # Optionally auto-recognize / auto-fill the verification code (#CHK) shown
+    # next to the login block on the seat page. Only try while the input is
+    # empty so the main loop never overwrites a value the user is editing.
+    if (captcha_assist_enabled or captcha_auto_ocr_enabled) and _kham_captcha_input_empty(driver):
+        if not _run_kham_captcha_assist(driver):
+            print("KHAM CAPTCHA assist did not fill the code; continuing with manual entry")
+
+    return ret
+
+
+def _kham_extract_seat_row(title):
+    # "平面座位區-10排-12號" -> "10"; None when no row number can be read.
+    if not title:
+        return None
+    m = re.search(r'(\d+)\s*排', title)
+    return m.group(1) if m else None
+
+
+def _kham_extract_seat_number(title):
+    # "平面座位區-10排-12號" -> 12; None when no seat number can be read.
+    if not title:
+        return None
+    m = re.search(r'(\d+)\s*號', title)
+    return int(m.group(1)) if m else None
+
+
+def _kham_longest_consecutive_run(entries):
+    # entries: iterable of (seat_number, seat_element); seat_number may be None.
+    # Return the longest list of seat elements whose seat numbers are consecutive.
+    numbered = sorted(((n, s) for (n, s) in entries if n is not None), key=lambda e: e[0])
+    best = []
+    run = []
+    prev = None
+    for n, seat in numbered:
+        if prev is not None and n == prev + 1:
+            run.append(seat)
+        else:
+            run = [seat]
+        prev = n
+        if len(run) > len(best):
+            best = run[:]
+    return best
+
+
+def kham_seat_select(url):
+    # On UTK0205_.aspx auto-pick available seats up to `ticket_number`.
+    # Seats are rendered in the #TBL grid; available (not yet selected) seats
+    # carry class "empty" without "selected", and a ticket type (票別) must
+    # already be chosen (handled by kham_quantity) before a seat can be clicked.
+    # Available seats are grouped by their 排 (row) via the title attribute and
+    # the bot prefers seats from the same row so they sit together.
+    if not kham_auto_select_seat:
+        return False
+    try:
+        target = int(str(ticket_number).strip())
+    except (TypeError, ValueError):
+        return False
+    if target <= 0:
+        return False
+
+    # A ticket type must be selected first, otherwise the site pops an alert.
+    try:
+        has_type = driver.execute_script("return (typeof currType !== 'undefined' && currType !== '');")
+        if not has_type:
+            return False
+    except Exception:
+        return False
+
+    selected = 0
+    try:
+        count_el = driver.find_element(By.CSS_SELECTOR, "#SELECT_COUNT")
+        selected = int((count_el.text or "0").strip() or 0)
+    except Exception:
+        pass
+
+    remaining = target - selected
+    if remaining <= 0:
+        return False
+
+    seats = None
+    try:
+        seats = driver.find_elements(By.CSS_SELECTOR, "#TBL td.empty:not(.selected)")
+    except Exception:
+        return False
+
+    if not seats:
+        return False
+
+    # Group available seats by 排 (row), keeping each seat's 號 (seat number).
+    rows = {}
+    row_order = []
+    for seat in seats:
+        title = ""
+        try:
+            title = seat.get_attribute("title") or ""
+        except Exception:
+            pass
+        row = _kham_extract_seat_row(title)
+        num = _kham_extract_seat_number(title)
+        key = row if row is not None else ""
+        if key not in rows:
+            rows[key] = []
+            row_order.append(key)
+        rows[key].append((num, seat))
+
+    picked = []
+    # 1) Prefer consecutive seats (連號) within the same row so the selected
+    #    seats sit right next to each other.
+    for key in row_order:
+        run = _kham_longest_consecutive_run(rows[key])
+        if len(run) >= remaining:
+            picked = run[:remaining]
+            break
+
+    # 2) Fallback: same-row packing when no consecutive run is large enough.
+    if not picked:
+        for key in row_order:
+            if len(rows[key]) >= remaining:
+                picked = [seat for (_num, seat) in rows[key][:remaining]]
+                break
+
+    # 3) Last resort: pack as few rows as possible, most-populated rows first.
+    if not picked:
+        for key in sorted(row_order, key=lambda k: -len(rows[k])):
+            for (_num, seat) in rows[key]:
+                if len(picked) >= remaining:
+                    break
+                picked.append(seat)
+            if len(picked) >= remaining:
+                break
+
+    clicked = 0
+    for seat in picked:
+        try:
+            if seat.is_enabled() and seat.is_displayed():
+                seat.click()
+                clicked += 1
+        except Exception:
+            continue
+
+    return clicked > 0
+
+
+def kham_add_cart(url):
+    # After seats are selected, auto-press "加入購物車" (#addcart) to advance to
+    # the cart page. Only fire when the required fields are already filled —
+    # seats (#SELECT_COUNT > 0), captcha (#CHK), and login account/password when
+    # the login block is present — otherwise the site shows an alert and we leave
+    # manual entry to the user. The cart is not payment, so this stays within the
+    # bot's scope of "final payment is never submitted".
+    if not kham_auto_press_add_cart:
+        return False
+
+    # At least one seat must be selected.
+    try:
+        selected = int((driver.find_element(By.CSS_SELECTOR, "#SELECT_COUNT").text or "0").strip() or 0)
+    except Exception:
+        return False
+    if selected <= 0:
+        return False
+
+    # The captcha must be filled (auto-filled earlier or typed by the user).
+    try:
+        chk = driver.find_element(By.CSS_SELECTOR, "#CHK")
+        if not (chk.get_attribute("value") or "").strip():
+            return False
+    except Exception:
+        return False
+
+    # If the login inputs are present, account and password must be filled.
+    try:
+        login_inputs = driver.find_elements(By.CSS_SELECTOR, "#LOGIN_ID, #LOGIN_PWD")
+        for el in login_inputs:
+            if not (el.get_attribute("value") or "").strip():
+                return False
+    except Exception:
+        pass
+
+    # Press the "加入購物車" button.
+    for selector in ("#addcart button", "#addcart"):
+        try:
+            btn = driver.find_element(By.CSS_SELECTOR, selector)
+            if btn is not None and btn.is_enabled():
+                btn.click()
+                return True
+        except Exception:
+            continue
+    return False
+
+
 def _is_driver_closed_error(exc):
     msg = (str(exc) or repr(exc)).lower()
     closed_markers = (
@@ -2905,6 +3516,13 @@ def main():
 
             # https://stackoverflow.com/questions/57481723/is-there-a-change-in-the-handling-of-unhandled-alert-in-chromedriver-and-chrome
             default_close_alert_text = [
+                # KHAM (寬宏售票) shows an alert while the event is not on sale
+                # yet. Accept it and let the bot retry the buy button instead of
+                # getting stuck behind the dialog.
+                u"尚未啟售",
+                u"尚未開放",
+                u"尚未開賣",
+                u"目前未開放",
             ]
             try:
                 alert = None
@@ -2922,6 +3540,9 @@ def main():
                         if is_match_auto_close_text:
                             alert.accept()
                             print("alert3 accepted")
+                            # Avoid hammering the server when the bot is waiting
+                            # for the sale to open (e.g. KHAM "尚未啟售").
+                            time.sleep(0.5)
 
                         is_alert_popup = True
                 else:
@@ -3080,6 +3701,21 @@ def main():
 
                 if '/performance.do' in url:
                     cityline_performance(url)
+
+            # for kham (寬宏售票) https://kham.com.tw
+            if 'kham.com.tw' in url:
+                if 'UTK0201_00.aspx' in url:
+                    if kham_date_auto_select_enable:
+                        kham_date_select(url)
+                elif 'UTK0201_.aspx' in url:
+                    kham_product_detail(url)
+                elif 'UTK0204_.aspx' in url:
+                    if kham_area_auto_select_enable:
+                        kham_area_select(url)
+                elif 'UTK0205_.aspx' in url:
+                    kham_quantity(url)
+                    kham_seat_select(url)
+                    kham_add_cart(url)
     except KeyboardInterrupt:
         print("Stopped by user.")
     finally:
