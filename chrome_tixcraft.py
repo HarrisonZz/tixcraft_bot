@@ -3457,6 +3457,25 @@ def is_cloudflare_challenge_page(url=None):
     return False
 
 
+def _is_page_dialog_open():
+    # Detect modal dialogs that block the page but are NOT native alert().
+    # The utiki/KHAM platform shows messages via a jQuery UI dialog
+    # (#dialog-message, used by alert1/confirm1) or SweetAlert (.swal2-container,
+    # used by sAlert/sAlert2). Those never surface through driver.switch_to.alert,
+    # so without this check the main loop would keep clicking through them (e.g.
+    # re-selecting seats behind the "請於10分鐘內完成結帳" prompt).
+    if driver is None:
+        return False
+    for selector in ("#dialog-message", ".swal2-container", ".swal-overlay"):
+        try:
+            el = driver.find_element(By.CSS_SELECTOR, selector)
+            if el.is_displayed() and (el.text or "").strip():
+                return True
+        except Exception:
+            continue
+    return False
+
+
 def main():
     global driver
 
@@ -3623,6 +3642,13 @@ def main():
             elif was_cf_paused:
                 print("Cloudflare verification cleared; resuming automation.")
                 was_cf_paused = False
+
+            # A page-level modal dialog (not a native alert) blocks interaction.
+            # Pause automation so it does not keep clicking through the dialog —
+            # e.g. re-selecting seats behind KHAM's "請於10分鐘內完成結帳" prompt.
+            if _is_page_dialog_open():
+                time.sleep(0.3)
+                continue
 
             if 'tixcraft.com' in url:
                 if '/ticket/order' in url:

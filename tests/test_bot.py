@@ -603,6 +603,31 @@ class UnitTests(unittest.TestCase):
             ["x", "y"],
         )
 
+    def test_is_page_dialog_open(self):
+        # No dialog present.
+        driver = MagicMock()
+        driver.find_element.side_effect = Exception("not found")
+        with patch.object(bot, "driver", driver):
+            self.assertFalse(bot._is_page_dialog_open())
+
+        # jQuery UI dialog visible with text.
+        driver = MagicMock()
+        el = MagicMock()
+        el.is_displayed.return_value = True
+        el.text = "請於10分鐘內完成結帳"
+        driver.find_element.return_value = el
+        with patch.object(bot, "driver", driver):
+            self.assertTrue(bot._is_page_dialog_open())
+
+        # Dialog element exists but is hidden / empty.
+        driver = MagicMock()
+        el = MagicMock()
+        el.is_displayed.return_value = False
+        el.text = ""
+        driver.find_element.return_value = el
+        with patch.object(bot, "driver", driver):
+            self.assertFalse(bot._is_page_dialog_open())
+
     def test_helper_functions(self):
         self.assertEqual(bot.find_between("abc【XYZ】def", "【", "】"), "XYZ")
         self.assertEqual(bot.find_between("no markers", "【", "】"), "")
