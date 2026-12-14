@@ -7,7 +7,7 @@ from PyInstaller.utils.hooks import (
 
 datas = []
 binaries = []
-hiddenimports = ["captcha_assist"]
+hiddenimports = ["captcha_assist"] + collect_submodules("bot_modules")
 
 # Bundle Selenium Manager binary, metadata, and lazy-loaded webdriver submodules
 datas += collect_data_files("selenium")

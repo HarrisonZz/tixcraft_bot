@@ -1,0 +1,776 @@
+"""Tixcraft (拓元售票) automation flows."""
+
+import re
+import time
+from datetime import datetime
+from urllib.parse import urlparse
+
+from selenium.webdriver.common.by import By
+
+from bot_modules.common import (
+    CONST_FROM_TOP_TO_BOTTOM,
+    _select_target_index,
+    click_matching_control,
+    is_page_loaded,
+    navigate_back_and_refresh,
+    page_has_any_text,
+    parse_target_ticket_count,
+)
+from bot_modules.runtime import get_context
+
+_diag_counts = {}
+
+# Tixcraft shows a "售票時間" (sale time) label on pages that are not open for
+# sale yet. When we detect a future sale time we wait for it instead of hammering
+# the page with refreshes.
+_tixcraft_sale_time_labels = (
+    u"售票時間", u"開賣時間", u"販售時間", u"售票日期", u"開賣日期",
+    u"啟售時間", u"販賣時間",
+)
+_tixcraft_sale_date_re = re.compile(r'\d{4}[/\-]\d{1,2}[/\-]\d{1,2}')
+_tixcraft_sale_time_re = re.compile(r'\d{1,2}:\d{2}(?::\d{2})?')
+
+TIXCRAFT_SOLD_OUT_TEXTS = (
+    "已售完",
+    "售完",
+    "完售",
+    "已售罄",
+    "售罄",
+    "已額滿",
+    "額滿",
+    "無空位",
+    "已無空位",
+    "暫無空位",
+    "尚無空位",
+    "無座位",
+    "已無座位",
+    "無可用座位",
+    "無剩餘座位",
+    "目前無座位",
+    "票券已售完",
+    "暫無可售票券",
+    "無可售票券",
+    "sold out",
+    "soldout",
+    "no tickets available",
+)
+TIXCRAFT_INSUFFICIENT_SEAT_TEXTS = (
+    "座位不足",
+    "剩餘座位不足",
+    "票券不足",
+    "票券數量不足",
+    "張數不足",
+    "剩餘張數不足",
+    "可售張數不足",
+)
+TIXCRAFT_SOLD_OUT_CLASSES = ("soldout", "sold-out", "sold_out", "disabled")
+TIXCRAFT_BACK_BUTTON_TEXTS = (
+    "重新選擇區域",
+    "重選區域",
+    "重新選擇",
+    "回區域",
+    "返回區域",
+    "回上一頁",
+    "返回上一頁",
+    "上一頁",
+    "select another",
+    "back to",
+)
+
+CONFIRM_TICKET_BUTTON_SELECTORS = (
+    "#TicketForm_submit",
+    '#TicketForm button[type="submit"]',
+    '#TicketForm input[type="submit"]',
+    "#TicketForm button.btn-primary",
+    "#TicketForm a.btn-primary",
+    "#TicketForm .btn-primary",
+)
+CONFIRM_TICKET_BUTTON_TEXTS = ("確認張數", "確認", "下一步", "送出", "立即訂購")
+
+
+def _date_diag(msg):
+    # Diagnostic output for the date page. The main loop runs every 0.1s, so
+    # each distinct message is printed at most 3 times to avoid flooding.
+    count = _diag_counts.get(msg, 0) + 1
+    _diag_counts[msg] = count
+    if count <= 3:
+        print("[diag]", msg)
+    elif count == 4:
+        print("[diag] (repeated, suppressing):", msg)
+
+
+def _describe_button(btn):
+    try:
+        return "tag=%s class=%r text=%r data-href=%r enabled=%s displayed=%s" % (
+            btn.tag_name,
+            btn.get_attribute("class"),
+            (btn.text or "").strip(),
+            btn.get_attribute("data-href"),
+            btn.is_enabled(),
+            btn.is_displayed(),
+        )
+    except Exception as exc:
+        return "describe fail: %s" % exc
+
+
+def _is_tixcraft_game_button(btn):
+    if not btn.is_enabled():
+        return False
+    cls = (btn.get_attribute('class') or '').split()
+    if 'search-btn' in cls:
+        return False
+    data_href = btn.get_attribute('data-href')
+    if data_href is not None and '/ticket/' not in data_href:
+        return False
+    return True
+
+
+def _find_tixcraft_game_buttons(scope):
+    for selector in ('.btn-next', 'button[data-href]', 'button.btn-primary', 'a.btn-primary'):
+        try:
+            buttons = scope.find_elements(By.CSS_SELECTOR, selector)
+            enabled_buttons = [btn for btn in buttons if _is_tixcraft_game_button(btn)]
+            if enabled_buttons:
+                return enabled_buttons
+        except Exception:
+            pass
+    return []
+
+
+def _click_tixcraft_game_button(el, current_url):
+    ctx = get_context()
+    try:
+        el.click()
+        return True
+    except Exception as exc:
+        print("try to click game button fail:", exc)
+        try:
+            data_href = el.get_attribute('data-href')
+            if data_href:
+                if data_href.startswith('http://') or data_href.startswith('https://'):
+                    ctx.driver.get(data_href)
+                else:
+                    parsed = urlparse(current_url)
+                    base = "%s://%s" % (parsed.scheme, parsed.netloc)
+                    if not data_href.startswith('/'):
+                        data_href = '/' + data_href
+                    ctx.driver.get(base + data_href)
+                return True
+        except Exception as exc2:
+            print("fallback navigate data-href fail:", exc2)
+    return False
+
+
+# from detail to game
+def tixcraft_redirect(url):
+    ctx = get_context()
+    parsed = urlparse(url)
+    path_parts = [p for p in parsed.path.split("/") if p]
+    if len(path_parts) >= 3 and path_parts[0] == "activity" and path_parts[1] == "detail":
+        game_name = path_parts[2]
+        entry_url = "%s://%s/activity/game/%s" % (parsed.scheme, parsed.netloc, game_name)
+        ctx.driver.get(entry_url)
+        return True
+    return False
+
+
+def _tixcraft_parse_sale_datetime(text):
+    # Extract a sale date/time (naive local time) from a short text snippet.
+    # Handles "2026/12/01 (二) 12:00", "2026-12-01 12:00:00", "2026/12/01",
+    # and time-only snippets like "12:00" (interpreted as today).
+    if not text:
+        return None
+
+    date_match = _tixcraft_sale_date_re.search(text)
+    if date_match is None:
+        time_match = _tixcraft_sale_time_re.search(text)
+        if time_match is None:
+            return None
+        now = datetime.now()
+        for fmt in ("%H:%M:%S", "%H:%M"):
+            try:
+                parsed = datetime.strptime(time_match.group(0), fmt)
+                return now.replace(hour=parsed.hour, minute=parsed.minute,
+                                   second=parsed.second, microsecond=0)
+            except ValueError:
+                continue
+        return None
+
+    date_str = date_match.group(0).replace("-", "/")
+    # A weekday like "(二)" may sit between the date and the time.
+    tail = text[date_match.end(): date_match.end() + 40]
+    time_match = _tixcraft_sale_time_re.search(tail)
+    time_str = time_match.group(0) if time_match else ""
+
+    for raw, fmt in (
+        (date_str + " " + time_str, "%Y/%m/%d %H:%M:%S"),
+        (date_str + " " + time_str, "%Y/%m/%d %H:%M"),
+        (date_str, "%Y/%m/%d"),
+    ):
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            return datetime.strptime(raw, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def _tixcraft_get_page_sale_time():
+    ctx = get_context()
+    try:
+        body_text = ctx.driver.find_element(By.TAG_NAME, "body").text
+    except Exception:
+        return None
+    if not body_text:
+        return None
+
+    normalized = re.sub(r"\s+", " ", body_text)
+    for label in _tixcraft_sale_time_labels:
+        idx = normalized.find(label)
+        if idx < 0:
+            continue
+        snippet = normalized[idx + len(label): idx + len(label) + 80]
+        sale_time = _tixcraft_parse_sale_datetime(snippet)
+        if sale_time is not None:
+            return sale_time
+    return None
+
+
+def _tixcraft_wait_until_sale_time(sale_time):
+    ctx = get_context()
+    sale_str = sale_time.strftime("%Y/%m/%d %H:%M:%S")
+    print("not on sale yet: waiting until sale time %s" % sale_str)
+    next_log = 0.0
+    while True:
+        remaining = (sale_time - datetime.now()).total_seconds()
+        if remaining <= 0:
+            break
+        if ctx.is_bot_paused():
+            time.sleep(0.5)
+            continue
+        if time.time() >= next_log:
+            print("still waiting for sale time %s (%d seconds remaining)" % (sale_str, int(remaining)))
+            next_log = time.time() + 30.0
+        time.sleep(min(remaining, 1.0))
+
+
+def date_auto_select(url):
+    ctx = get_context()
+    parsed = urlparse(url)
+    path_parts = [p for p in parsed.path.split("/") if p]
+
+    if len(path_parts) >= 3 and path_parts[0] == "activity" and path_parts[1] == "game":
+        clicked = False
+        if len(ctx.date_keyword) == 0:
+            game_scope = ctx.driver
+            try:
+                game_scope = ctx.driver.find_element(By.ID, 'gameList')
+            except Exception:
+                pass
+            buttons = _find_tixcraft_game_buttons(game_scope)
+            target_idx = _select_target_index(len(buttons), ctx.date_auto_select_mode)
+            _date_diag("date page %s: buttons=%d target_idx=%d mode=%s" % (url, len(buttons), target_idx, ctx.date_auto_select_mode))
+            if target_idx >= 0:
+                _date_diag("date target button: " + _describe_button(buttons[target_idx]))
+                clicked = _click_tixcraft_game_button(buttons[target_idx], url)
+                _date_diag("date click result: clicked=%s (url before click: %s)" % (clicked, url))
+        else:
+            date_list = None
+            try:
+                date_list = ctx.driver.find_elements(By.CSS_SELECTOR, '#gameList table tbody tr')
+            except Exception:
+                print("find #gameList fail")
+
+            if date_list:
+                matched_buttons = []
+                for row in date_list:
+                    row_text = ""
+                    try:
+                        row_text = row.text
+                    except Exception:
+                        print("get text fail")
+                        break
+
+                    if len(row_text) > 0 and ctx.date_keyword in row_text:
+                        row_buttons = _find_tixcraft_game_buttons(row)
+                        if row_buttons:
+                            matched_buttons.append(row_buttons[0])
+                            if ctx.date_auto_select_mode == CONST_FROM_TOP_TO_BOTTOM:
+                                break
+
+                target_idx = _select_target_index(len(matched_buttons), ctx.date_auto_select_mode)
+                _date_diag("date page %s: keyword=%r rows=%d matched=%d target_idx=%d" % (
+                    url, ctx.date_keyword, len(date_list) if date_list else 0, len(matched_buttons), target_idx))
+                if target_idx >= 0:
+                    _date_diag("date target button: " + _describe_button(matched_buttons[target_idx]))
+                    clicked = _click_tixcraft_game_button(matched_buttons[target_idx], url)
+                    _date_diag("date click result: clicked=%s (url before click: %s)" % (clicked, url))
+
+        if clicked:
+            return True
+
+        sale_time = _tixcraft_get_page_sale_time()
+        if sale_time is not None and sale_time > datetime.now():
+            _tixcraft_wait_until_sale_time(sale_time)
+            try:
+                ctx.driver.refresh()
+            except Exception:
+                pass
+            return False
+
+        _date_diag("date page: no clickable target, refreshing (url=%s)" % url)
+        try:
+            time.sleep(0.3)
+            ctx.driver.refresh()
+        except Exception:
+            pass
+    return False
+
+
+def _tixcraft_target_ticket_count():
+    return parse_target_ticket_count(get_context().ticket_number)
+
+
+def _tixcraft_parse_area_remaining(text):
+    # Parse remaining seat count from a Tixcraft area link's text, e.g.
+    # "搖滾A區 4800 剩餘 1" -> 1, "搖滾A區 已售完" -> 0, "A1 Zone $3800" -> None.
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    low = raw.lower()
+    if any(marker in low for marker in TIXCRAFT_SOLD_OUT_TEXTS):
+        return 0
+    m = re.search(r'(?:剩餘?|尚餘|僅剩|餘)\s*(\d+)\s*(?:張|位|席|個)?', raw)
+    if m:
+        return int(m.group(1))
+    m = re.search(r'\b(\d+)\s*(?:seat(?:s)?|ticket(?:s)?)\s*(?:left|remaining)\b', raw, re.IGNORECASE)
+    if m:
+        return int(m.group(1))
+    return None
+
+
+def _tixcraft_is_area_link_available(row, required_tickets=1):
+    try:
+        if not row.is_enabled() or not row.is_displayed():
+            return False
+    except Exception:
+        return False
+
+    try:
+        cls = (row.get_attribute("class") or "").lower()
+        if any(marker in cls for marker in TIXCRAFT_SOLD_OUT_CLASSES):
+            return False
+    except Exception:
+        pass
+
+    row_text = ""
+    try:
+        row_text = row.text or ""
+    except Exception:
+        pass
+
+    remaining = _tixcraft_parse_area_remaining(row_text)
+    if remaining is not None and (remaining <= 0 or remaining < required_tickets):
+        return False
+    return True
+
+
+def _tixcraft_page_has_sold_out_text():
+    return page_has_any_text(
+        get_context().driver,
+        TIXCRAFT_SOLD_OUT_TEXTS + TIXCRAFT_INSUFFICIENT_SEAT_TEXTS,
+        case_insensitive=True,
+    )
+
+
+def _tixcraft_is_ticket_page_sold_out(form_select):
+    # On /ticket/ticket/..., detect when the selected area has no tickets left.
+    if form_select is not None:
+        try:
+            if not form_select.is_displayed() or not form_select.is_enabled():
+                return True
+        except Exception:
+            pass
+        try:
+            options = form_select.find_elements(By.TAG_NAME, "option")
+            if len(options) > 0:
+                has_positive = False
+                for opt in options:
+                    val = (opt.get_attribute("value") or opt.text or "").strip()
+                    try:
+                        if int(val) > 0:
+                            has_positive = True
+                            break
+                    except ValueError:
+                        continue
+                if not has_positive:
+                    return True
+        except Exception:
+            pass
+        return False
+
+    if is_page_loaded(get_context().driver) and _tixcraft_page_has_sold_out_text():
+        return True
+    return False
+
+
+def _tixcraft_go_back_to_area(url=""):
+    ctx = get_context()
+    try:
+        area_links = ctx.driver.find_elements(By.CSS_SELECTOR, 'a[href*="/ticket/area/"]')
+        for el in area_links:
+            try:
+                if el.is_displayed() and el.is_enabled():
+                    el.click()
+                    print("Tixcraft: area sold out, clicked link back to area page")
+                    return True
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+    clicked_label = click_matching_control(ctx.driver, TIXCRAFT_BACK_BUTTON_TEXTS, case_insensitive=True)
+    if clicked_label is not None:
+        print("Tixcraft: area sold out, clicked '%s' to go back" % clicked_label)
+        return True
+
+    return navigate_back_and_refresh(
+        ctx.driver,
+        refresh_url_markers=("/ticket/area/",),
+        before_url=url or "",
+        log_prefix="Tixcraft: area sold out,",
+    )
+
+
+# PS: auto refresh condition 1: no keyword + no hyperlink.
+# PS: auto refresh condition 2: with keyword + no matching hyperlink.
+def area_auto_select(url):
+    ctx = get_context()
+    parsed = urlparse(url)
+    if '/ticket/area/' in parsed.path:
+        el = None
+        for selector in ('.zone', '.area-list', '#select_form_auto'):
+            try:
+                el = ctx.driver.find_element(By.CSS_SELECTOR, selector)
+                if el is not None:
+                    break
+            except Exception:
+                pass
+        if el is None:
+            print("find .zone fail, do nothing.")
+
+        if el is not None:
+            areas = []
+            is_need_refresh = False
+            required_tickets = _tixcraft_target_ticket_count()
+
+            area_list = None
+            try:
+                area_list = el.find_elements(By.TAG_NAME, "a")
+            except Exception:
+                pass
+
+            if area_list is not None:
+                for row in area_list:
+                    if not _tixcraft_is_area_link_available(row, required_tickets=required_tickets):
+                        continue
+
+                    if len(ctx.area_keyword) == 0:
+                        areas.append(row)
+                    else:
+                        row_text = ""
+                        try:
+                            row_text = row.text
+                        except Exception:
+                            print("get text fail")
+                            break
+
+                        if len(row_text) > 0 and ctx.area_keyword in row_text:
+                            areas.append(row)
+                            if ctx.area_auto_select_mode == CONST_FROM_TOP_TO_BOTTOM:
+                                print("only need first item, break area list loop.")
+                                break
+
+            if len(areas) == 0:
+                if len(ctx.area_keyword) == 0:
+                    print("list is empty, do refresh!")
+                else:
+                    print("(with keyword) no matching area, do refresh!")
+                is_need_refresh = True
+
+            area_target = None
+            if len(areas) > 0:
+                target_row_index = _select_target_index(len(areas), ctx.area_auto_select_mode)
+                area_target = areas[target_row_index]
+
+            if area_target is not None:
+                try:
+                    print("area text", area_target.text)
+                    area_target.click()
+                    return True
+                except Exception:
+                    print("click area a link fail, start to retry...")
+                    time.sleep(0.2)
+                    try:
+                        ctx.driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", area_target)
+                        area_target.click()
+                        return True
+                    except Exception:
+                        try:
+                            ctx.driver.execute_script("arguments[0].click();", area_target)
+                            return True
+                        except Exception as exc3:
+                            print("click area a link fail, after retry still fail.")
+                            print(exc3)
+
+            if is_need_refresh:
+                sale_time = _tixcraft_get_page_sale_time()
+                if sale_time is not None and sale_time > datetime.now():
+                    _tixcraft_wait_until_sale_time(sale_time)
+                    try:
+                        ctx.driver.refresh()
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        time.sleep(0.3)
+                        ctx.driver.refresh()
+                    except Exception:
+                        pass
+    return False
+
+
+def ticket_number_auto_fill(url, form_select):
+    ctx = get_context()
+    # check agree
+    form_checkbox = None
+    try:
+        form_checkbox = ctx.driver.find_element(By.ID, 'TicketForm_agree')
+        if form_checkbox is not None and not form_checkbox.is_selected():
+            try:
+                form_checkbox.click()
+            except Exception:
+                print("click TicketForm_agree fail")
+    except Exception:
+        print("find TicketForm_agree fail")
+
+    # 使用 plan B: only set via JS if checkbox is still unchecked.
+    try:
+        if form_checkbox is None or not form_checkbox.is_selected():
+            ctx.driver.execute_script(
+                'var cb = document.getElementById("TicketForm_agree");'
+                'if (cb && !cb.checked) { cb.checked = true; cb.dispatchEvent(new Event("change", {bubbles: true})); }'
+            )
+    except Exception as exc:
+        print("javascript check TicketForm_agree fail")
+        print(exc)
+
+    # select options
+    select = None
+    try:
+        select = ctx.Select(form_select)
+    except Exception:
+        print("select fail")
+
+    if select is not None:
+        selected = False
+        for attempt in (
+            lambda: select.select_by_visible_text(ctx.ticket_number),
+            lambda: select.select_by_value(ctx.ticket_number),
+            lambda: select.select_by_visible_text("1"),
+            lambda: select.select_by_value("1"),
+        ):
+            try:
+                attempt()
+                selected = True
+                break
+            except Exception as exc:
+                print("select ticket_number attempt fail:", exc)
+        if not selected:
+            print("unable to select ticket_number:", ctx.ticket_number)
+
+    # Focus verify code input so the user can enter the verification code manually.
+    try:
+        form_verifyCode = ctx.driver.find_element(By.ID, 'TicketForm_verifyCode')
+        if form_verifyCode is not None:
+            try:
+                form_verifyCode.click()
+            except Exception:
+                print("click form_verifyCode fail")
+    except Exception:
+        print("find form_verifyCode fail")
+
+
+def tixcraft_verify(url):
+    ctx = get_context()
+    ret = False
+    captcha_password_string = None
+
+    try:
+        form_select = ctx.driver.find_element(By.CSS_SELECTOR, '.zone-verify')
+        if form_select is not None:
+            try:
+                html_text = form_select.text
+                for old, new in (
+                    (u'「', u'【'), (u'〔', u'【'), (u'［', u'【'), (u'〖', u'【'), (u'[', u'【'),
+                    (u'」', u'】'), (u'〕', u'】'), (u'］', u'】'), (u'〗', u'】'), (u']', u'】'),
+                ):
+                    html_text = html_text.replace(old, new)
+                if u'【' in html_text and u'】' in html_text:
+                    pass
+            except Exception:
+                print("get text fail")
+    except Exception:
+        print("find verify fail")
+
+    if captcha_password_string is not None:
+        try:
+            form_input = ctx.driver.find_element(By.CSS_SELECTOR, '#checkCode')
+            if form_input is not None:
+                default_value = form_input.get_attribute('value')
+                if default_value is not None and len(default_value) == 0:
+                    form_input.send_keys(captcha_password_string)
+                    print("send captcha keys:" + captcha_password_string)
+                    time.sleep(0.2)
+                    ret = True
+            else:
+                print("find captcha input field fail")
+        except Exception:
+            print("find verify fail")
+
+    if ret:
+        for _ in range(5):
+            try:
+                form_input = ctx.driver.find_element(By.CSS_SELECTOR, '#submitButton')
+                if form_input is not None:
+                    if form_input.is_enabled():
+                        form_input.click()
+                        break
+                else:
+                    print("find submit button none")
+            except Exception as exc:
+                print("find submit button fail")
+                print(exc)
+
+    return ret
+
+
+def _run_captcha_assist(driver_instance):
+    ctx = get_context()
+    if not (ctx.captcha_assist_enabled or ctx.captcha_auto_ocr_enabled):
+        return None
+
+    # Any failure must fall back to manual entry; never abort the purchase loop.
+    try:
+        assist = ctx.CaptchaAssist(
+            timeout_s=ctx.captcha_prompt_timeout_s,
+            max_retries=ctx.captcha_max_retries,
+            auto_ocr=ctx.captcha_auto_ocr_enabled,
+            prompt_enabled=ctx.captcha_assist_enabled,
+        )
+        return assist.run(driver_instance)
+    except Exception as exc:
+        print("CAPTCHA assist failed: %s" % exc)
+        return None
+
+
+def _click_confirm_button_element(el):
+    ctx = get_context()
+    try:
+        el.click()
+        return True
+    except Exception:
+        pass
+    try:
+        ctx.driver.execute_script(
+            "arguments[0].scrollIntoView({block: 'center'}); arguments[0].click();",
+            el,
+        )
+        return True
+    except Exception:
+        return False
+
+
+def tixcraft_press_confirm_button():
+    """Find and click the tixCraft '確認張數' (confirm quantity) button."""
+    ctx = get_context()
+    ret = False
+
+    for selector in CONFIRM_TICKET_BUTTON_SELECTORS:
+        try:
+            el = ctx.driver.find_element(By.CSS_SELECTOR, selector)
+        except Exception:
+            continue
+        if el is not None and el.is_enabled() and _click_confirm_button_element(el):
+            ret = True
+            break
+
+    if not ret:
+        try:
+            candidates = ctx.driver.find_elements(By.CSS_SELECTOR, 'button, a.btn, input[type="submit"]')
+            for el in candidates:
+                try:
+                    text = (el.text or "").strip()
+                    if text in CONFIRM_TICKET_BUTTON_TEXTS and el.is_enabled() and _click_confirm_button_element(el):
+                        ret = True
+                        break
+                except Exception:
+                    continue
+        except Exception as exc:
+            print("find confirm ticket button fail:", exc)
+
+    if not ret:
+        print("confirm ticket quantity button not found")
+    return ret
+
+
+def tixcraft_ticket_main(url, is_verifyCode_editing):
+    ctx = get_context()
+    form_select = None
+    for selector in ('.mobile-select', 'select[id^="TicketForm_ticketPrice"]', '#TicketForm select'):
+        try:
+            form_select = ctx.driver.find_element(By.CSS_SELECTOR, selector)
+            if form_select is not None:
+                break
+        except Exception:
+            pass
+
+    if _tixcraft_is_ticket_page_sold_out(form_select):
+        _tixcraft_go_back_to_area(url)
+        return False
+
+    if form_select is None:
+        print("find select fail")
+        return is_verifyCode_editing
+
+    try:
+        selected_option = ctx.Select(form_select).first_selected_option
+        if selected_option.text.strip() == "0" or selected_option.get_attribute("value") == "0":
+            is_verifyCode_editing = False
+    except Exception as exc:
+        print("query selected option fail")
+        print(exc)
+
+    if not is_verifyCode_editing:
+        ctx.ticket_number_auto_fill(url, form_select)
+
+        if ctx.captcha_assist_enabled or ctx.captcha_auto_ocr_enabled:
+            if not ctx._run_captcha_assist(ctx.driver):
+                print("CAPTCHA assist did not fill the code; continuing with manual entry")
+
+        try:
+            ctx.driver.execute_script(
+                'var vc = document.getElementById("TicketForm_verifyCode"); if (vc) { vc.focus(); }'
+            )
+            is_verifyCode_editing = True
+            print("goto is_verifyCode_editing== True")
+        except Exception as exc:
+            print(exc)
+
+        if ctx.auto_press_confirm_button_enabled:
+            if ctx.tixcraft_press_confirm_button():
+                print("pressed confirm ticket quantity button")
+
+    return is_verifyCode_editing
