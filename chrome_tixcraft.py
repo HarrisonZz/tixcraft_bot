@@ -1005,6 +1005,217 @@ def date_auto_select(url):
     return False
 
 
+TIXCRAFT_SOLD_OUT_TEXTS = (
+    "已售完",
+    "售完",
+    "完售",
+    "已售罄",
+    "售罄",
+    "已額滿",
+    "額滿",
+    "無空位",
+    "已無空位",
+    "暫無空位",
+    "尚無空位",
+    "無座位",
+    "已無座位",
+    "無可用座位",
+    "無剩餘座位",
+    "目前無座位",
+    "票券已售完",
+    "暫無可售票券",
+    "無可售票券",
+    "sold out",
+    "soldout",
+    "no tickets available",
+)
+TIXCRAFT_INSUFFICIENT_SEAT_TEXTS = (
+    "座位不足",
+    "剩餘座位不足",
+    "票券不足",
+    "票券數量不足",
+    "張數不足",
+    "剩餘張數不足",
+    "可售張數不足",
+)
+TIXCRAFT_SOLD_OUT_CLASSES = ("soldout", "sold-out", "sold_out", "disabled")
+TIXCRAFT_BACK_BUTTON_TEXTS = (
+    "重新選擇區域",
+    "重選區域",
+    "重新選擇",
+    "回區域",
+    "返回區域",
+    "回上一頁",
+    "返回上一頁",
+    "上一頁",
+    "select another",
+    "back to",
+)
+
+
+def _tixcraft_target_ticket_count():
+    try:
+        n = int(str(ticket_number).strip())
+        return n if n > 0 else 1
+    except (TypeError, ValueError):
+        return 1
+
+
+def _tixcraft_parse_area_remaining(text):
+    # Parse remaining seat count from a Tixcraft area link's text, e.g.
+    # "搖滾A區 4800 剩餘 1" -> 1, "搖滾A區 已售完" -> 0, "A1 Zone $3800" -> None.
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    low = raw.lower()
+    if any(marker in low for marker in TIXCRAFT_SOLD_OUT_TEXTS):
+        return 0
+    m = re.search(r'(?:剩餘?|尚餘|僅剩|餘)\s*(\d+)\s*(?:張|位|席|個)?', raw)
+    if m:
+        return int(m.group(1))
+    m = re.search(r'\b(\d+)\s*(?:seat(?:s)?|ticket(?:s)?)\s*(?:left|remaining)\b', raw, re.IGNORECASE)
+    if m:
+        return int(m.group(1))
+    return None
+
+
+def _tixcraft_is_area_link_available(row, required_tickets=1):
+    try:
+        if not row.is_enabled() or not row.is_displayed():
+            return False
+    except Exception:
+        return False
+
+    try:
+        cls = (row.get_attribute("class") or "").lower()
+        if any(marker in cls for marker in TIXCRAFT_SOLD_OUT_CLASSES):
+            return False
+    except Exception:
+        pass
+
+    row_text = ""
+    try:
+        row_text = row.text or ""
+    except Exception:
+        pass
+
+    remaining = _tixcraft_parse_area_remaining(row_text)
+    if remaining is not None and (remaining <= 0 or remaining < required_tickets):
+        return False
+    return True
+
+
+def _tixcraft_page_has_sold_out_text():
+    try:
+        body_text = driver.execute_script(
+            "return document.body ? (document.body.innerText || '') : '';"
+        ) or ""
+    except Exception:
+        return False
+    low = body_text.strip().lower()
+    if not low:
+        return False
+    return any(
+        marker in low
+        for marker in (TIXCRAFT_SOLD_OUT_TEXTS + TIXCRAFT_INSUFFICIENT_SEAT_TEXTS)
+    )
+
+
+def _tixcraft_is_ticket_page_sold_out(form_select):
+    # On /ticket/ticket/..., detect when the selected area has no tickets left.
+    if form_select is not None:
+        try:
+            if not form_select.is_displayed() or not form_select.is_enabled():
+                return True
+        except Exception:
+            pass
+        try:
+            options = form_select.find_elements(By.TAG_NAME, "option")
+            if len(options) > 0:
+                has_positive = False
+                for opt in options:
+                    val = (opt.get_attribute("value") or opt.text or "").strip()
+                    try:
+                        if int(val) > 0:
+                            has_positive = True
+                            break
+                    except ValueError:
+                        continue
+                if not has_positive:
+                    return True
+        except Exception:
+            pass
+        return False
+
+    # form_select is missing: treat as sold out once the page finishes loading
+    # and displays a sold-out / no-seat notice.
+    try:
+        ready = driver.execute_script("return document.readyState;") == "complete"
+    except Exception:
+        ready = False
+    if ready and _tixcraft_page_has_sold_out_text():
+        return True
+    return False
+
+
+def _tixcraft_go_back_to_area(url=""):
+    # Return from /ticket/ticket/... back to /ticket/area/... (or previous page).
+    # Prefer an explicit area link or back button on the page so fresh
+    # availability is loaded from the server; fall back to driver.back().
+    try:
+        area_links = driver.find_elements(By.CSS_SELECTOR, 'a[href*="/ticket/area/"]')
+        for el in area_links:
+            try:
+                if el.is_displayed() and el.is_enabled():
+                    el.click()
+                    print("Tixcraft: area sold out, clicked link back to area page")
+                    return True
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+    try:
+        controls = driver.find_elements(
+            By.CSS_SELECTOR,
+            "a, button, input[type='button'], input[type='submit']",
+        )
+        for el in controls:
+            try:
+                if not (el.is_displayed() and el.is_enabled()):
+                    continue
+                label = (el.text or el.get_attribute("value") or "").strip()
+                low = label.lower()
+                if low and any(txt in low for txt in TIXCRAFT_BACK_BUTTON_TEXTS):
+                    el.click()
+                    print("Tixcraft: area sold out, clicked '%s' to go back" % label)
+                    return True
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+    try:
+        before_url = driver.current_url
+    except Exception:
+        before_url = url or ""
+
+    try:
+        driver.back()
+        print("Tixcraft: area sold out, navigated back to previous page")
+        time.sleep(0.2)
+        try:
+            after_url = driver.current_url
+            if after_url and after_url != before_url and "/ticket/area/" in after_url:
+                driver.refresh()
+        except Exception:
+            pass
+        return True
+    except Exception as exc:
+        print("Tixcraft: failed to navigate back: %s" % exc)
+        return False
+
+
 # PS: auto refresh condition 1: no keyword + no hyperlink.
 # PS: auto refresh condition 2: with keyword + no matching hyperlink.
 def area_auto_select(url):
@@ -1026,6 +1237,7 @@ def area_auto_select(url):
         if el is not None:
             areas = []
             is_need_refresh = False
+            required_tickets = _tixcraft_target_ticket_count()
 
             area_list = None
             try:
@@ -1035,13 +1247,7 @@ def area_auto_select(url):
 
             if area_list is not None:
                 for row in area_list:
-                    row_is_enabled = False
-                    try:
-                        row_is_enabled = row.is_enabled()
-                    except Exception as exc:
-                        pass
-
-                    if not row_is_enabled:
+                    if not _tixcraft_is_area_link_available(row, required_tickets=required_tickets):
                         continue
 
                     if len(area_keyword) == 0:
@@ -1427,6 +1633,10 @@ def tixcraft_ticket_main(url, is_verifyCode_editing):
                 break
         except Exception:
             pass
+
+    if _tixcraft_is_ticket_page_sold_out(form_select):
+        _tixcraft_go_back_to_area(url)
+        return False
 
     if form_select is None:
         print("find select fail")
@@ -2992,7 +3202,289 @@ def facebook_login(url):
 #   4. quantity/seat  : UTK0205_.aspx -> select ticket type (票別); seat picking,
 #      login and captcha stay manual.
 KHAM_BUY_BUTTON_SELECTORS = ("#GO_BUY2", "#GO_BUY")
-KHAM_SOLD_OUT_TEXTS = ("已售完", "售完")
+KHAM_SOLD_OUT_TEXTS = (
+    "已售完",
+    "售完",
+    "完售",
+    "已售罄",
+    "售罄",
+    "已額滿",
+    "額滿",
+    "無空位",
+    "已無空位",
+    "暫無空位",
+    "尚無空位",
+    "無座位",
+    "已無座位",
+    "無可用座位",
+    "目前無座位",
+    "目前無可售座位",
+    "無可售票券",
+    "暫無可售票券",
+    "暫無票券",
+    "票券已售完",
+    "無票",
+    "已無票",
+)
+KHAM_INSUFFICIENT_SEAT_TEXTS = (
+    "座位不足",
+    "剩餘座位不足",
+    "票券不足",
+    "票券數量不足",
+    "張數不足",
+    "剩餘張數不足",
+    "可售張數不足",
+)
+KHAM_SOLD_OUT_ROW_CLASSES = ("soldout", "sold-out", "sold_out", "disabled")
+KHAM_BACK_BUTTON_TEXTS = (
+    "重新選擇票區",
+    "重選票區",
+    "回票區",
+    "返回票區",
+    "選擇其他票區",
+    "回上一頁",
+    "返回上一頁",
+    "上一頁",
+)
+
+
+def _kham_target_ticket_count():
+    try:
+        n = int(str(ticket_number).strip())
+        return n if n > 0 else 1
+    except (TypeError, ValueError):
+        return 1
+
+
+def _kham_parse_available_count(avail_text):
+    # Parse the 空位 / 剩餘 cell text on KHAM area rows.
+    # Returns:
+    #   0         -> explicitly sold out / zero seats
+    #   int (> 0) -> explicit remaining seat count
+    #   None      -> non-numeric available status (e.g. "熱賣中") or empty
+    text = (avail_text or "").strip()
+    if not text:
+        return None
+    if any(txt in text for txt in KHAM_SOLD_OUT_TEXTS):
+        return 0
+    if text in ("-", "--", "－", "—", "無", "滿", "X", "x", "×"):
+        return 0
+    m = re.fullmatch(r'(?:剩餘?|餘|尚餘|僅剩)?\s*(\d+)\s*(?:張|位|席|個)?', text)
+    if m:
+        return int(m.group(1))
+    return None
+
+
+def _kham_is_area_row_available(row, required_tickets=1):
+    # Determine whether a #salesTable tr.status_tr row has enough seats left.
+    try:
+        if not row.is_displayed():
+            return False
+    except Exception:
+        pass
+
+    cls = ""
+    try:
+        cls = (row.get_attribute("class") or "").lower()
+    except Exception:
+        pass
+    if any(marker in cls for marker in KHAM_SOLD_OUT_ROW_CLASSES):
+        return False
+
+    avail = ""
+    avail_cell = None
+    try:
+        avail_cells = row.find_elements(By.CSS_SELECTOR, 'td[data-title^="空位"], td[data-title^="剩餘"]')
+        if avail_cells:
+            avail_cell = avail_cells[0]
+            avail = avail_cell.text.strip()
+        else:
+            tds = row.find_elements(By.TAG_NAME, "td")
+            if len(tds) >= 2:
+                avail_cell = tds[-1]
+                avail = avail_cell.text.strip()
+    except Exception:
+        pass
+
+    if avail_cell is not None:
+        try:
+            cell_cls = (avail_cell.get_attribute("class") or "").lower()
+            if any(marker in cell_cls for marker in KHAM_SOLD_OUT_ROW_CLASSES):
+                return False
+        except Exception:
+            pass
+
+    count = _kham_parse_available_count(avail)
+    if count is not None:
+        if count <= 0 or count < required_tickets:
+            return False
+    return True
+
+
+def _kham_page_has_sold_out_text():
+    try:
+        body_text = driver.execute_script(
+            "return document.body ? (document.body.innerText || '') : '';"
+        ) or ""
+    except Exception:
+        return False
+    if not body_text.strip():
+        return False
+    return any(txt in body_text for txt in (KHAM_SOLD_OUT_TEXTS + KHAM_INSUFFICIENT_SEAT_TEXTS))
+
+
+def _kham_is_page_loaded():
+    try:
+        return driver.execute_script("return document.readyState;") == "complete"
+    except Exception:
+        return False
+
+
+def _kham_go_back():
+    # Return to the previous KHAM page (e.g. from UTK0205_.aspx or
+    # UTK0201_001.aspx back to UTK0204_.aspx / UTK0201_000.aspx).
+    # Prefer an explicit in-page back/re-select-area control so the server
+    # serves fresh availability; fall back to driver.back() + refresh.
+    try:
+        controls = driver.find_elements(
+            By.CSS_SELECTOR,
+            "a, button, input[type='button'], input[type='submit']",
+        )
+        for el in controls:
+            try:
+                if not (el.is_displayed() and el.is_enabled()):
+                    continue
+                label = (el.text or el.get_attribute("value") or "").strip()
+                if label and any(txt in label for txt in KHAM_BACK_BUTTON_TEXTS):
+                    el.click()
+                    print("KHAM: no seats/tickets available, clicked '%s' to go back" % label)
+                    return True
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+    try:
+        before_url = driver.current_url
+    except Exception:
+        before_url = ""
+
+    try:
+        driver.back()
+        print("KHAM: no seats/tickets available, navigated back to previous page")
+        time.sleep(0.2)
+        try:
+            after_url = driver.current_url
+            if after_url and after_url != before_url and (
+                "UTK0204_.aspx" in after_url or "UTK0201_000.aspx" in after_url
+            ):
+                driver.refresh()
+        except Exception:
+            pass
+        return True
+    except Exception as exc:
+        print("KHAM: failed to navigate back: %s" % exc)
+        return False
+
+
+def _kham_is_seat_page_sold_out():
+    # On UTK0205_.aspx, detect when the entered area has no available seats left.
+    # Never treat the page as sold out while seats are already selected or
+    # while #TBL still has available seats.
+    try:
+        count_el = driver.find_element(By.CSS_SELECTOR, "#SELECT_COUNT")
+        if int((count_el.text or "0").strip() or 0) > 0:
+            return False
+    except Exception:
+        pass
+
+    try:
+        if driver.find_elements(By.CSS_SELECTOR, "#TBL td.empty"):
+            return False
+    except Exception:
+        return False
+
+    # If the seat grid (#TBL) has rendered cells but zero empty seats, the
+    # area is completely sold out.
+    try:
+        if driver.find_elements(By.CSS_SELECTOR, "#TBL td"):
+            return True
+    except Exception:
+        pass
+
+    # If no seat grid was rendered after the page finished loading and the
+    # page shows a sold-out / no-seat notice, treat as sold out.
+    if _kham_is_page_loaded() and _kham_page_has_sold_out_text():
+        return True
+
+    return False
+
+
+def _kham_is_computer_seat_page_sold_out():
+    # On UTK0201_001.aspx (電腦配位), detect when the area has no tickets left.
+    amount = None
+    try:
+        amount = driver.find_element(By.CSS_SELECTOR, "#AMOUNT")
+    except Exception:
+        amount = None
+
+    if amount is not None:
+        try:
+            if not amount.is_displayed() or not amount.is_enabled():
+                return True
+        except Exception:
+            pass
+
+        tag = ""
+        try:
+            tag = (amount.tag_name or "").lower()
+        except Exception:
+            pass
+
+        if tag == "select":
+            try:
+                options = amount.find_elements(By.TAG_NAME, "option")
+                has_positive = False
+                for opt in options:
+                    val = (opt.get_attribute("value") or opt.text or "").strip()
+                    try:
+                        if int(val) > 0:
+                            has_positive = True
+                            break
+                    except ValueError:
+                        continue
+                if len(options) > 0 and not has_positive:
+                    return True
+            except Exception:
+                pass
+        else:
+            try:
+                max_attr = (amount.get_attribute("max") or "").strip()
+                if max_attr and int(max_attr) <= 0:
+                    return True
+            except (TypeError, ValueError):
+                pass
+
+        # If the page explicitly shows a sold-out notice and the add-cart
+        # button is missing/disabled, treat as sold out.
+        if _kham_page_has_sold_out_text():
+            add_btn_ready = False
+            for selector in ("#addcart button", "#addcart"):
+                try:
+                    btn = driver.find_element(By.CSS_SELECTOR, selector)
+                    if btn is not None and btn.is_displayed() and btn.is_enabled():
+                        add_btn_ready = True
+                        break
+                except Exception:
+                    continue
+            if not add_btn_ready:
+                return True
+        return False
+
+    # No #AMOUNT control after the page finished loading + sold-out notice.
+    if _kham_is_page_loaded() and _kham_page_has_sold_out_text():
+        return True
+    return False
 
 
 def kham_product_detail(url):
@@ -3044,6 +3536,14 @@ def kham_date_select(url):
             except Exception:
                 pass
 
+            btn_text = ""
+            try:
+                btn_text = (btn.text or "").strip()
+            except Exception:
+                pass
+            if btn_text and any(txt in btn_text for txt in KHAM_SOLD_OUT_TEXTS):
+                continue
+
             row_text = ""
             try:
                 row_text = row.text
@@ -3052,6 +3552,11 @@ def kham_date_select(url):
             candidates.append((row_text, btn))
 
     if not candidates:
+        try:
+            time.sleep(0.3)
+            driver.refresh()
+        except Exception:
+            pass
         return False
 
     target_btn = None
@@ -3061,6 +3566,11 @@ def kham_date_select(url):
                 target_btn = btn
                 break
         if target_btn is None:
+            try:
+                time.sleep(0.3)
+                driver.refresh()
+            except Exception:
+                pass
             return False
     else:
         idx = _select_target_index(len(candidates), kham_date_auto_select_mode)
@@ -3077,7 +3587,8 @@ def kham_date_select(url):
 
 
 def kham_area_select(url):
-    # On UTK0204_.aspx select a 票區 (price area) that is not sold out.
+    # On UTK0204_.aspx / UTK0201_000.aspx select a 票區 (price area) that has
+    # enough available seats (not sold out, not 0, not fewer than ticket_number).
     ret = False
     rows = None
     try:
@@ -3085,26 +3596,11 @@ def kham_area_select(url):
     except Exception:
         return False
 
+    required_tickets = _kham_target_ticket_count()
     candidates = []
     if rows:
         for row in rows:
-            # skip sold-out rows (class "Soldout" and/or 空位 "已售完").
-            cls = ""
-            try:
-                cls = row.get_attribute("class") or ""
-            except Exception:
-                pass
-            if "Soldout" in cls:
-                continue
-
-            avail = ""
-            try:
-                avail_cells = row.find_elements(By.CSS_SELECTOR, 'td[data-title^="空位"]')
-                if avail_cells:
-                    avail = avail_cells[0].text.strip()
-            except Exception:
-                pass
-            if any(txt in avail for txt in KHAM_SOLD_OUT_TEXTS):
+            if not _kham_is_area_row_available(row, required_tickets=required_tickets):
                 continue
 
             name = ""
@@ -3112,11 +3608,21 @@ def kham_area_select(url):
                 name_cells = row.find_elements(By.CSS_SELECTOR, 'td[data-title^="票區"]')
                 if name_cells:
                     name = name_cells[0].text.strip()
+                else:
+                    name = (row.text or "").strip()
             except Exception:
                 pass
             candidates.append((name, row))
 
     if not candidates:
+        if not rows and _kham_is_page_loaded() and _kham_page_has_sold_out_text():
+            _kham_go_back()
+            return False
+        try:
+            time.sleep(0.3)
+            driver.refresh()
+        except Exception:
+            pass
         return False
 
     target_row = None
@@ -3126,6 +3632,11 @@ def kham_area_select(url):
                 target_row = row
                 break
         if target_row is None:
+            try:
+                time.sleep(0.3)
+                driver.refresh()
+            except Exception:
+                pass
             return False
     else:
         idx = _select_target_index(len(candidates), kham_area_auto_select_mode)
@@ -3270,6 +3781,8 @@ def kham_seat_select(url):
         return False
 
     if not seats:
+        if selected == 0 and _kham_is_seat_page_sold_out():
+            _kham_go_back()
         return False
 
     # Group available seats by 排 (row), keeping each seat's 號 (seat number).
@@ -3395,9 +3908,14 @@ def kham_choice_page(url):
 
 
 def kham_computer_seat(url):
-    # On UTK0201_001.aspx (電腦配位 result page): fill the ticket quantity
-    # (#AMOUNT) with ticket_number, auto-fill the captcha (#CHK), then press
-    # 加入購物車 when ready.
+    # On UTK0201_001.aspx (電腦配位 result page): if the area is already sold
+    # out, return to the previous page immediately before filling quantity or
+    # running CAPTCHA assist. Otherwise fill the ticket quantity (#AMOUNT) with
+    # ticket_number, auto-fill the captcha (#CHK), then press 加入購物車.
+    if _kham_is_computer_seat_page_sold_out():
+        _kham_go_back()
+        return False
+
     # Fill the quantity (張數) when empty.
     try:
         amount = driver.find_element(By.CSS_SELECTOR, "#AMOUNT")
@@ -3537,6 +4055,63 @@ def _is_page_dialog_open():
     return False
 
 
+def _kham_handle_sold_out_dialog(url):
+    # If a KHAM modal dialog (#dialog-message / SweetAlert) reports that the
+    # area or seats are sold out / insufficient, dismiss it and navigate back
+    # when on UTK0205_.aspx or UTK0201_001.aspx. Never dismiss checkout prompts
+    # such as "請於10分鐘內完成結帳".
+    if driver is None:
+        return False
+    sold_out_markers = KHAM_SOLD_OUT_TEXTS + KHAM_INSUFFICIENT_SEAT_TEXTS
+    for selector in ("#dialog-message", ".swal2-container", ".swal-overlay"):
+        try:
+            el = driver.find_element(By.CSS_SELECTOR, selector)
+            if not el.is_displayed():
+                continue
+            text = (el.text or "").strip()
+            if not text:
+                continue
+            if "結帳" in text or "購物車" in text:
+                return False
+            if not any(marker in text for marker in sold_out_markers):
+                continue
+
+            # Dismiss the modal dialog by clicking its confirm/OK button.
+            clicked = False
+            for btn_sel in (
+                ".ui-dialog-buttonpane button",
+                ".swal2-confirm",
+                ".swal-button--confirm",
+                ".swal-button",
+            ):
+                try:
+                    for btn in driver.find_elements(By.CSS_SELECTOR, btn_sel):
+                        if btn.is_displayed() and btn.is_enabled():
+                            btn.click()
+                            clicked = True
+                            break
+                    if clicked:
+                        break
+                except Exception:
+                    continue
+            if not clicked:
+                try:
+                    for btn in el.find_elements(By.TAG_NAME, "button"):
+                        if btn.is_displayed() and btn.is_enabled():
+                            btn.click()
+                            break
+                except Exception:
+                    pass
+
+            print("KHAM: dismissed sold-out dialog (%s)" % text.replace("\n", " "))
+            if "UTK0205_.aspx" in (url or "") or "UTK0201_001.aspx" in (url or ""):
+                _kham_go_back()
+            return True
+        except Exception:
+            continue
+    return False
+
+
 def main():
     global driver
 
@@ -3617,12 +4192,34 @@ def main():
                                     is_match_auto_close_text = True
                         #print("alert3 text:", alert.text)
 
-                        if is_match_auto_close_text:
+                        is_kham_sold_out_alert = (
+                            'kham.com.tw' in last_url
+                            and any(
+                                txt in alert.text
+                                for txt in (KHAM_SOLD_OUT_TEXTS + KHAM_INSUFFICIENT_SEAT_TEXTS)
+                            )
+                        )
+                        alert_lower = alert.text.lower()
+                        is_tixcraft_sold_out_alert = (
+                            'tixcraft.com' in last_url
+                            and any(
+                                txt in alert_lower
+                                for txt in (TIXCRAFT_SOLD_OUT_TEXTS + TIXCRAFT_INSUFFICIENT_SEAT_TEXTS)
+                            )
+                        )
+                        if is_match_auto_close_text or is_kham_sold_out_alert or is_tixcraft_sold_out_alert:
                             alert.accept()
                             print("alert3 accepted")
-                            # Avoid hammering the server when the bot is waiting
-                            # for the sale to open (e.g. KHAM "尚未啟售").
-                            time.sleep(0.5)
+                            if is_kham_sold_out_alert and (
+                                'UTK0205_.aspx' in last_url or 'UTK0201_001.aspx' in last_url
+                            ):
+                                _kham_go_back()
+                            elif is_tixcraft_sold_out_alert and '/ticket/ticket/' in last_url:
+                                _tixcraft_go_back_to_area(last_url)
+                            else:
+                                # Avoid hammering the server when the bot is waiting
+                                # for the sale to open (e.g. KHAM "尚未啟售").
+                                time.sleep(0.5)
 
                         is_alert_popup = True
                 else:
@@ -3705,8 +4302,12 @@ def main():
                 was_cf_paused = False
 
             # A page-level modal dialog (not a native alert) blocks interaction.
-            # Pause automation so it does not keep clicking through the dialog —
-            # e.g. re-selecting seats behind KHAM's "請於10分鐘內完成結帳" prompt.
+            # On KHAM, sold-out / no-seat dialogs should be dismissed (and return
+            # to the previous page on seat/computer-seat pages); all other modals
+            # (e.g. "請於10分鐘內完成結帳") pause automation.
+            if 'kham.com.tw' in url and _kham_handle_sold_out_dialog(url):
+                time.sleep(0.2)
+                continue
             if _is_page_dialog_open():
                 time.sleep(0.3)
                 continue
@@ -3806,6 +4407,9 @@ def main():
                     if kham_area_auto_select_enable:
                         kham_area_select(url)
                 elif 'UTK0205_.aspx' in url:
+                    if _kham_is_seat_page_sold_out():
+                        _kham_go_back()
+                        continue
                     kham_quantity(url)
                     kham_seat_select(url)
                     kham_add_cart(url)

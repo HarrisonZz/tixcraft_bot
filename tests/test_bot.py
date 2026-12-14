@@ -165,6 +165,59 @@ class MockTicketingHandler(http.server.BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/ticket/area/26_variants":
+            self._send_html(
+                """
+                <html><body>
+                  <div class="zone">
+                    <ul>
+                      <li><a href="/ticket/ticket/26_demo/s1">搖滾A區 4800 已售完</a></li>
+                      <li><a class="soldout" href="/ticket/ticket/26_demo/s2">搖滾B區 4800 熱賣中</a></li>
+                      <li><a style="display:none" href="/ticket/ticket/26_demo/s3">隱藏區 4800</a></li>
+                      <li><a href="/ticket/ticket/26_demo/one">特區C 3800 剩餘 1</a></li>
+                      <li><a href="/ticket/ticket/26_demo/ok">特區D 3800 剩餘 5</a></li>
+                    </ul>
+                  </div>
+                </body></html>
+                """
+            )
+            return
+
+        if path == "/ticket/ticket/26_demo/zero_select":
+            self._send_html(
+                """
+                <html><body>
+                  <form id="TicketForm">
+                    <select id="TicketForm_ticketPrice_01">
+                      <option value="0" selected>0</option>
+                    </select>
+                  </form>
+                </body></html>
+                """
+            )
+            return
+
+        if path == "/ticket/ticket/26_demo/soldout_link":
+            self._send_html(
+                """
+                <html><body>
+                  <div class="alert">此區域票券已售完</div>
+                  <a href="/ticket/area/26_demo/1">重新選擇區域</a>
+                </body></html>
+                """
+            )
+            return
+
+        if path == "/ticket/ticket/26_demo/soldout_nolink":
+            self._send_html(
+                """
+                <html><body>
+                  <div class="alert">目前無座位，已售完</div>
+                </body></html>
+                """
+            )
+            return
+
         if path == "/fami":
             self._send_html(
                 """
@@ -539,6 +592,145 @@ class MockTicketingHandler(http.server.BaseHTTPRequestHandler):
                       document.body.setAttribute('data-kham-seat', id);
                     }
                   </script>
+                </body></html>
+                """
+            )
+            return
+
+        if path == "/application/UTK02/UTK0204_variants.aspx":
+            self._send_html(
+                """
+                <html><body>
+                  <table id="salesTable">
+                    <tbody>
+                      <tr><td>顏色</td><td>票區</td><td>票價</td><td>空位</td></tr>
+                      <tr class="status_tr soldout" id="AREA_LOWER" onclick="document.body.setAttribute('data-kham-area','AREA_LOWER')">
+                        <td></td><td data-title="票區：">小寫售完區</td><td data-title="票價：">800</td><td data-title="空位：">10</td>
+                      </tr>
+                      <tr class="status_tr" id="AREA_ZERO" onclick="document.body.setAttribute('data-kham-area','AREA_ZERO')">
+                        <td></td><td data-title="票區：">零位區</td><td data-title="票價：">1200</td><td data-title="空位：">0</td>
+                      </tr>
+                      <tr class="status_tr" id="AREA_TEMP_NONE" onclick="document.body.setAttribute('data-kham-area','AREA_TEMP_NONE')">
+                        <td></td><td data-title="票區：">暫無空位區</td><td data-title="票價：">1500</td><td data-title="空位：">暫無空位</td>
+                      </tr>
+                      <tr class="status_tr" id="AREA_ONE" onclick="document.body.setAttribute('data-kham-area','AREA_ONE')">
+                        <td></td><td data-title="票區：">僅剩一張區</td><td data-title="票價：">2800</td><td data-title="空位：">1</td>
+                      </tr>
+                      <tr class="status_tr" id="AREA_OK" onclick="document.body.setAttribute('data-kham-area','AREA_OK')">
+                        <td></td><td data-title="票區：">尚有座位區</td><td data-title="票價：">3800</td><td data-title="空位：">5</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </body></html>
+                """
+            )
+            return
+
+        if path == "/application/UTK02/UTK0204_all_soldout.aspx":
+            self._send_html(
+                """
+                <html><body>
+                  <table id="salesTable">
+                    <tbody>
+                      <tr class="status_tr Soldout" id="AREA_S1">
+                        <td></td><td data-title="票區：">A區</td><td data-title="票價：">800</td><td data-title="空位：">已售完</td>
+                      </tr>
+                      <tr class="status_tr" id="AREA_S2">
+                        <td></td><td data-title="票區：">B區</td><td data-title="票價：">1800</td><td data-title="空位：">0</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </body></html>
+                """
+            )
+            return
+
+        if path == "/application/UTK02/UTK0205_soldout.aspx":
+            self._send_html(
+                """
+                <html><body>
+                  <script>var currType = 'P1TYPE'; var currTypeName = '全票';</script>
+                  <span id="SELECT_COUNT">0</span>
+                  <table id="TBL">
+                    <tbody>
+                      <tr>
+                        <td class="people up"></td>
+                        <td class="people up"></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </body></html>
+                """
+            )
+            return
+
+        if path == "/application/UTK02/UTK0205_soldout_btn.aspx":
+            self._send_html(
+                """
+                <html><body>
+                  <script>var currType = 'P1TYPE';</script>
+                  <span id="SELECT_COUNT">0</span>
+                  <a id="backBtn" href="/application/UTK02/UTK0204_.aspx">重新選擇票區</a>
+                  <table id="TBL">
+                    <tbody>
+                      <tr><td class="people up"></td></tr>
+                    </tbody>
+                  </table>
+                </body></html>
+                """
+            )
+            return
+
+        if path == "/application/UTK02/UTK0205_legend.aspx":
+            self._send_html(
+                """
+                <html><body>
+                  <script>var currType = 'P1TYPE';</script>
+                  <div>圖例：白色 可選位 / 灰色 已售完</div>
+                  <span id="SELECT_COUNT">0</span>
+                  <table id="TBL">
+                    <tbody>
+                      <tr>
+                        <td class="empty up" title="平面座位區-1排-1號"></td>
+                        <td class="people up"></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </body></html>
+                """
+            )
+            return
+
+        if path == "/application/UTK02/UTK0201_001_soldout.aspx":
+            self._send_html(
+                """
+                <html><body>
+                  <div class="msg">本票區已售完，請重新選擇票區</div>
+                </body></html>
+                """
+            )
+            return
+
+        if path == "/application/UTK02/UTK0201_001_zero_select.aspx":
+            self._send_html(
+                """
+                <html><body>
+                  <select id="AMOUNT"><option value="0">0</option></select>
+                </body></html>
+                """
+            )
+            return
+
+        if path == "/application/UTK02/UTK0205_dialog_soldout.aspx":
+            self._send_html(
+                """
+                <html><body>
+                  <div class="ui-dialog">
+                    <div id="dialog-message">此票區已售完，請選擇其他票區</div>
+                    <div class="ui-dialog-buttonpane">
+                      <button onclick="document.getElementById('dialog-message').style.display='none'; document.body.setAttribute('data-dialog-closed','1')">確定</button>
+                    </div>
+                  </div>
                 </body></html>
                 """
             )
@@ -1135,6 +1327,57 @@ class SeleniumIntegrationTests(unittest.TestCase):
         confirmed = self.driver.execute_script("return document.body.getAttribute('data-confirmed');")
         self.assertEqual(confirmed, "1")
 
+    def test_tixcraft_parse_area_remaining(self):
+        self.assertEqual(bot._tixcraft_parse_area_remaining("搖滾A區 4800 已售完"), 0)
+        self.assertEqual(bot._tixcraft_parse_area_remaining("Section A Sold Out"), 0)
+        self.assertEqual(bot._tixcraft_parse_area_remaining("搖滾A區 剩餘 0"), 0)
+        self.assertEqual(bot._tixcraft_parse_area_remaining("搖滾A區 4800 剩餘 1"), 1)
+        self.assertEqual(bot._tixcraft_parse_area_remaining("搖滾A區 剩餘3張"), 3)
+        self.assertEqual(bot._tixcraft_parse_area_remaining("Floor 2 seats remaining"), 2)
+        self.assertIsNone(bot._tixcraft_parse_area_remaining("A1 Zone $3800"))
+        self.assertIsNone(bot._tixcraft_parse_area_remaining("搖滾A區 4800 熱賣中"))
+
+    def test_tixcraft_area_auto_select_skips_soldout_and_insufficient(self):
+        bot.area_keyword = ""
+        bot.area_auto_select_mode = bot.CONST_FROM_TOP_TO_BOTTOM
+
+        # Need 2 tickets -> skip 已售完, soldout class, hidden, and 剩餘 1; pick 特區D (剩餘 5).
+        bot.ticket_number = "2"
+        self.driver.get(f"{self.base_url}/ticket/area/26_variants")
+        self.assertTrue(bot.area_auto_select(self.driver.current_url))
+        self.assertTrue(self.driver.current_url.endswith("/ticket/ticket/26_demo/ok"))
+
+        # Need 1 ticket -> 特區C (剩餘 1) is eligible.
+        bot.ticket_number = "1"
+        self.driver.get(f"{self.base_url}/ticket/area/26_variants")
+        self.assertTrue(bot.area_auto_select(self.driver.current_url))
+        self.assertTrue(self.driver.current_url.endswith("/ticket/ticket/26_demo/one"))
+        bot.ticket_number = "2"
+
+    def test_tixcraft_ticket_main_zero_select_goes_back_without_captcha(self):
+        bot.ticket_number = "2"
+        self.driver.get(f"{self.base_url}/ticket/area/26_demo/1")
+        self.driver.get(f"{self.base_url}/ticket/ticket/26_demo/zero_select")
+        with patch.object(bot, "captcha_assist_enabled", True), \
+             patch.object(bot, "_run_captcha_assist") as mock_assist:
+            editing = bot.tixcraft_ticket_main(self.driver.current_url, False)
+            self.assertFalse(editing)
+            mock_assist.assert_not_called()
+        self.assertTrue(self.driver.current_url.endswith("/ticket/area/26_demo/1"))
+
+    def test_tixcraft_ticket_main_soldout_clicks_area_link(self):
+        self.driver.get(f"{self.base_url}/ticket/ticket/26_demo/soldout_link")
+        editing = bot.tixcraft_ticket_main(self.driver.current_url, False)
+        self.assertFalse(editing)
+        self.assertTrue(self.driver.current_url.endswith("/ticket/area/26_demo/1"))
+
+    def test_tixcraft_ticket_main_soldout_falls_back_to_history_back(self):
+        self.driver.get(f"{self.base_url}/ticket/area/26_demo/1")
+        self.driver.get(f"{self.base_url}/ticket/ticket/26_demo/soldout_nolink")
+        editing = bot.tixcraft_ticket_main(self.driver.current_url, False)
+        self.assertFalse(editing)
+        self.assertTrue(self.driver.current_url.endswith("/ticket/area/26_demo/1"))
+
     def test_fami_bottom_to_top(self):
         bot.date_keyword = ""
         bot.date_auto_select_mode = bot.CONST_FROM_BOTTOM_TO_TOP
@@ -1394,6 +1637,107 @@ class SeleniumIntegrationTests(unittest.TestCase):
              patch.object(bot, "_run_kham_captcha_assist", return_value=True) as mock_assist:
             bot.kham_computer_seat(self.driver.current_url)
             mock_assist.assert_called_once_with(bot.driver)
+
+    def test_kham_parse_available_count(self):
+        self.assertEqual(bot._kham_parse_available_count("已售完"), 0)
+        self.assertEqual(bot._kham_parse_available_count("完售"), 0)
+        self.assertEqual(bot._kham_parse_available_count("暫無空位"), 0)
+        self.assertEqual(bot._kham_parse_available_count("已額滿"), 0)
+        self.assertEqual(bot._kham_parse_available_count("0"), 0)
+        self.assertEqual(bot._kham_parse_available_count("0張"), 0)
+        self.assertEqual(bot._kham_parse_available_count("--"), 0)
+        self.assertEqual(bot._kham_parse_available_count("1"), 1)
+        self.assertEqual(bot._kham_parse_available_count("20"), 20)
+        self.assertEqual(bot._kham_parse_available_count("剩餘 5 張"), 5)
+        self.assertIsNone(bot._kham_parse_available_count("熱賣中"))
+        self.assertIsNone(bot._kham_parse_available_count(""))
+
+    def test_kham_area_select_skips_zero_and_insufficient_seats(self):
+        bot.kham_area_keyword = ""
+        bot.kham_area_auto_select_mode = bot.CONST_FROM_TOP_TO_BOTTOM
+
+        # Need 2 tickets -> skip lowercase soldout, 0, 暫無空位, AND 1-seat row; pick AREA_OK (5).
+        bot.ticket_number = "2"
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0204_variants.aspx")
+        self.assertTrue(bot.kham_area_select(self.driver.current_url))
+        self.assertEqual(
+            self.driver.execute_script("return document.body.getAttribute('data-kham-area');"),
+            "AREA_OK",
+        )
+
+        # Need 1 ticket -> AREA_ONE (1 seat) is now eligible.
+        bot.ticket_number = "1"
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0204_variants.aspx")
+        self.assertTrue(bot.kham_area_select(self.driver.current_url))
+        self.assertEqual(
+            self.driver.execute_script("return document.body.getAttribute('data-kham-area');"),
+            "AREA_ONE",
+        )
+        bot.ticket_number = "2"
+
+    def test_kham_area_select_refreshes_when_all_sold_out(self):
+        bot.kham_area_keyword = ""
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0204_all_soldout.aspx")
+        with patch.object(self.driver, "refresh", wraps=self.driver.refresh) as mock_refresh:
+            self.assertFalse(bot.kham_area_select(self.driver.current_url))
+            mock_refresh.assert_called_once()
+
+    def test_kham_seat_page_sold_out_goes_back_via_history(self):
+        bot.kham_auto_select_seat = True
+        bot.ticket_number = "2"
+        # Navigate from area list -> sold-out seat page.
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0204_.aspx")
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0205_soldout.aspx")
+        self.assertTrue(bot._kham_is_seat_page_sold_out())
+        self.assertFalse(bot.kham_seat_select(self.driver.current_url))
+        self.assertTrue(self.driver.current_url.endswith("/application/UTK02/UTK0204_.aspx"))
+
+    def test_kham_seat_page_sold_out_clicks_in_page_back_button(self):
+        bot.kham_auto_select_seat = True
+        bot.ticket_number = "2"
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0205_soldout_btn.aspx")
+        self.assertTrue(bot._kham_is_seat_page_sold_out())
+        self.assertFalse(bot.kham_seat_select(self.driver.current_url))
+        self.assertTrue(self.driver.current_url.endswith("/application/UTK02/UTK0204_.aspx"))
+
+    def test_kham_seat_page_legend_does_not_false_positive(self):
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0205_legend.aspx")
+        self.assertFalse(bot._kham_is_seat_page_sold_out())
+
+    def test_kham_computer_seat_sold_out_goes_back_without_captcha(self):
+        bot.ticket_number = "2"
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0201_000.aspx")
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0201_001_soldout.aspx")
+        with patch.object(bot, "captcha_assist_enabled", True), \
+             patch.object(bot, "_run_kham_captcha_assist") as mock_assist:
+            self.assertFalse(bot.kham_computer_seat(self.driver.current_url))
+            mock_assist.assert_not_called()
+        self.assertTrue(self.driver.current_url.endswith("/application/UTK02/UTK0201_000.aspx"))
+
+    def test_kham_computer_seat_zero_select_goes_back(self):
+        bot.ticket_number = "2"
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0201_000.aspx")
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0201_001_zero_select.aspx")
+        self.assertTrue(bot._kham_is_computer_seat_page_sold_out())
+        self.assertFalse(bot.kham_computer_seat(self.driver.current_url))
+        self.assertTrue(self.driver.current_url.endswith("/application/UTK02/UTK0201_000.aspx"))
+
+    def test_kham_handle_sold_out_dialog_dismisses_and_goes_back(self):
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0204_.aspx")
+        self.driver.get(f"{self.base_url}/application/UTK02/UTK0205_dialog_soldout.aspx")
+        # Pass a UTK0205_.aspx URL so _kham_handle_sold_out_dialog also navigates back.
+        self.assertTrue(bot._kham_handle_sold_out_dialog("https://kham.com.tw/application/UTK02/UTK0205_.aspx"))
+        self.assertTrue(self.driver.current_url.endswith("/application/UTK02/UTK0204_.aspx"))
+
+    def test_kham_handle_sold_out_dialog_ignores_checkout_prompt(self):
+        driver = MagicMock()
+        el = MagicMock()
+        el.is_displayed.return_value = True
+        el.text = "請於10分鐘內完成結帳"
+        driver.find_element.return_value = el
+        with patch.object(bot, "driver", driver):
+            self.assertFalse(bot._kham_handle_sold_out_dialog("https://kham.com.tw/application/UTK02/UTK0205_.aspx"))
+            driver.back.assert_not_called()
 
     def test_urbtix_and_cityline_area_select_modes(self):
         bot.kktix_area_keyword = ""
