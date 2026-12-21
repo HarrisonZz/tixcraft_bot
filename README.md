@@ -121,7 +121,12 @@ Zip and share the generated `dist/tixcraft_bot/` directory; users can launch `se
 - Account login and payment remain manual in the browser window; the final payment is never submitted by the bot.
 - When `tixcraft.captcha_assist` is enabled, the app enlarges and shows the CAPTCHA image in a small Tk window. The user still reads and types the code, and the app only copies that code into `#TicketForm_verifyCode`; it never submits the order form.
 - When `tixcraft.captcha_auto_ocr` is enabled, the app first tries to recognize the code locally with `ddddocr` (offline, no API key) and fills it automatically; if recognition fails it falls back to the manual prompt when `captcha_assist` is also enabled.
-- When `tixcraft.auto_press_confirm_button` is enabled, the app clicks the "確認張數" (confirm quantity) button once the quantity, agreement checkbox, and verification code have been filled.
+- When `tixcraft.auto_press_confirm_button` is enabled, the app clicks the "確認張數" (confirm quantity) button only while the verification code field actually holds a code, so an empty or failed CAPTCHA is never submitted. The bot keeps watching the field, so a code typed by hand is still submitted; the same code is never submitted twice and automatic submits are capped at 5 per page. If the page comes back reset after a rejected submit, the quantity and agreement are filled again.
+- **Tixcraft seat assignment**: when a page offers a seat-assignment choice, `tixcraft.auto_press_computer_seat` (default: `true`) clicks **電腦配位** (system-assigned seats, the faster path). Manual seat maps (**自行選位**) are never automated: the page is reported and left for manual control.
+- Pages the bot cannot drive (no area list on an area page, no quantity `<select>` on a ticket page) are reported once and left untouched instead of being refreshed in a loop, because they may be a seat map you are working on by hand.
+- An unrecognised browser alert is left open and reported (at most every 30 seconds) instead of being silently ignored, so the bot no longer stalls without saying why.
+- While a page advertises a future sale time the bot waits without refreshing and without blocking the main loop, so alerts, Cloudflare checks and window changes are still handled.
+- A page whose title only says 請稍候 is no longer treated as a Cloudflare challenge unless it really carries a Cloudflare marker, so ordinary waiting pages do not pause the bot.
 - CAPTCHA assist settings:
   - `captcha_assist`: opt in to the manual prompt (default: `false`).
   - `captcha_auto_ocr`: opt in to local OCR recognition (default: `false`).

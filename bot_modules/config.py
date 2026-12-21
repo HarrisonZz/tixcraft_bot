@@ -103,6 +103,7 @@ def parse_config(filepath, app_root, current_values):
     values["captcha_prompt_timeout_s"] = 60
     values["captcha_max_retries"] = 3
     values["auto_press_confirm_button_enabled"] = False
+    values["tixcraft_auto_press_computer_seat"] = True
     if 'tixcraft' in config_dict:
         tc_cfg = config_dict["tixcraft"]
         (
@@ -119,6 +120,7 @@ def parse_config(filepath, app_root, current_values):
         values["captcha_assist_enabled"] = bool(tc_cfg.get("captcha_assist", False))
         values["captcha_auto_ocr_enabled"] = bool(tc_cfg.get("captcha_auto_ocr", False))
         values["auto_press_confirm_button_enabled"] = bool(tc_cfg.get("auto_press_confirm_button", False))
+        values["tixcraft_auto_press_computer_seat"] = bool(tc_cfg.get("auto_press_computer_seat", True))
         values["captcha_prompt_timeout_s"] = _parse_positive_int(tc_cfg.get("captcha_prompt_timeout_s", 60), 60)
         values["captcha_max_retries"] = _parse_positive_int(tc_cfg.get("captcha_max_retries", 3), 3)
 

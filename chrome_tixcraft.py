@@ -163,6 +163,7 @@ from bot_modules.tixcraft import (
     ticket_number_auto_fill,
     tixcraft_press_confirm_button,
     tixcraft_redirect,
+    tixcraft_select_seat_mode,
     tixcraft_ticket_main,
     tixcraft_verify,
 )
@@ -210,6 +211,7 @@ captcha_auto_ocr_enabled = False
 captcha_prompt_timeout_s = 60
 captcha_max_retries = 3
 auto_press_confirm_button_enabled = False
+tixcraft_auto_press_computer_seat = True
 
 kktix_area_auto_select_mode = CONST_SELECT_ORDER_DEFAULT
 kktix_area_keyword = ""
@@ -254,6 +256,7 @@ _CONFIG_KEYS = (
     "captcha_prompt_timeout_s",
     "captcha_max_retries",
     "auto_press_confirm_button_enabled",
+    "tixcraft_auto_press_computer_seat",
     "kktix_area_auto_select_mode",
     "kktix_area_keyword",
     "kktix_area_exclude_keyword",
@@ -377,6 +380,7 @@ def _dispatch_site_url(url, is_verifyCode_editing, answer_index):
             return is_verifyCode_editing, answer_index
         if tixcraft_redirect(url):
             return is_verifyCode_editing, answer_index
+        tixcraft_select_seat_mode(url)
         if date_auto_select_enable:
             date_auto_select(url)
         if area_auto_select_enable:

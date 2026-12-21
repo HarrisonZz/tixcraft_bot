@@ -155,6 +155,22 @@ class MockTicketingHandler(http.server.BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/ticket/area/26_seatmode":
+            self._send_html(
+                """
+                <html><body>
+                  <div class="seat-mode">
+                    <button id="self_seat" type="button" onclick="document.body.setAttribute('data-seat-mode','self')">自行選位</button>
+                    <button id="computer_seat" type="button" onclick="document.body.setAttribute('data-seat-mode','computer')">電腦配位</button>
+                  </div>
+                  <div class="zone">
+                    <a href="/ticket/ticket/26_demo/a1">A1 Zone $3800</a>
+                  </div>
+                </body></html>
+                """
+            )
+            return
+
         if path.startswith("/ticket/area/26_modern/"):
             self._send_html("<html><body><div class='area-list'><a href='/ticket/ticket/26_modern/1'>Floor $4800</a></div></body></html>")
             return
@@ -820,6 +836,25 @@ class UnitTests(unittest.TestCase):
             bot.load_config(cfg_path)
             self.assertEqual(bot.browser_debug_address, "127.0.0.1:9222")
 
+    def test_load_config_reads_tixcraft_computer_seat(self):
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                cfg_path = os.path.join(tmpdir, "settings.json")
+                with open(cfg_path, "w", encoding="utf-8") as f:
+                    json.dump({"homepage": "https://tixcraft.com", "tixcraft": {}}, f)
+                bot.load_config(cfg_path)
+                self.assertTrue(bot.tixcraft_auto_press_computer_seat)
+
+                with open(cfg_path, "w", encoding="utf-8") as f:
+                    json.dump(
+                        {"homepage": "https://tixcraft.com", "tixcraft": {"auto_press_computer_seat": False}},
+                        f,
+                    )
+                bot.load_config(cfg_path)
+                self.assertFalse(bot.tixcraft_auto_press_computer_seat)
+        finally:
+            bot.load_config()
+
     def test_settings_load_json_defaults(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             missing = os.path.join(tmpdir, "settings.json")
@@ -1400,6 +1435,28 @@ class SeleniumIntegrationTests(unittest.TestCase):
         # No silent refresh loop: the page may need manual control.
         self.assertEqual(MockTicketingHandler.refresh_hits, hits_before)
         self.assertTrue(self.driver.current_url.endswith("/ticket/area/26_nozone"))
+
+    def test_tixcraft_select_seat_mode_prefers_computer_seat(self):
+        bot.tixcraft_auto_press_computer_seat = True
+        self.driver.get(f"{self.base_url}/ticket/area/26_seatmode")
+        self.assertTrue(bot.tixcraft_select_seat_mode(self.driver.current_url))
+        self.assertEqual(
+            self.driver.execute_script("return document.body.getAttribute('data-seat-mode');"),
+            "computer",
+        )
+
+    def test_tixcraft_select_seat_mode_disabled(self):
+        bot.tixcraft_auto_press_computer_seat = False
+        self.driver.get(f"{self.base_url}/ticket/area/26_seatmode")
+        self.assertFalse(bot.tixcraft_select_seat_mode(self.driver.current_url))
+        self.assertIsNone(
+            self.driver.execute_script("return document.body.getAttribute('data-seat-mode');")
+        )
+        bot.tixcraft_auto_press_computer_seat = True
+
+    def test_tixcraft_select_seat_mode_ignores_ticket_page(self):
+        self.driver.get(f"{self.base_url}/ticket/ticket/26_demo/a1")
+        self.assertFalse(bot.tixcraft_select_seat_mode(self.driver.current_url))
 
     def test_tixcraft_ticket_page_without_select_is_left_for_manual_control(self):
         self.driver.get(f"{self.base_url}/ticket/ticket/26_demo/no_select")

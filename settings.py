@@ -76,6 +76,7 @@ def get_default_config():
             "captcha_assist": False,
             "captcha_auto_ocr": False,
             "auto_press_confirm_button": False,
+            "auto_press_computer_seat": True,
             "captcha_prompt_timeout_s": 60,
             "captcha_max_retries": 3,
         },
@@ -157,6 +158,7 @@ def btn_save_act(slience_mode=False):
         global chk_state_captcha_assist
         global chk_state_captcha_auto_ocr
         global chk_state_auto_press_confirm_button
+        global chk_state_tixcraft_auto_press_computer_seat
         global txt_captcha_prompt_timeout_s
         global txt_captcha_max_retries
 
@@ -245,6 +247,7 @@ def btn_save_act(slience_mode=False):
                 config_dict["tixcraft"]["captcha_assist"] = bool(chk_state_captcha_assist.get())
                 config_dict["tixcraft"]["captcha_auto_ocr"] = bool(chk_state_captcha_auto_ocr.get())
                 config_dict["tixcraft"]["auto_press_confirm_button"] = bool(chk_state_auto_press_confirm_button.get())
+                config_dict["tixcraft"]["auto_press_computer_seat"] = bool(chk_state_tixcraft_auto_press_computer_seat.get())
                 config_dict["tixcraft"]["captcha_prompt_timeout_s"] = prompt_timeout_s
                 config_dict["tixcraft"]["captcha_max_retries"] = max_retries
             except ValueError:
@@ -627,6 +630,7 @@ def MainMenu(root):
     captcha_assist = False
     captcha_auto_ocr = False
     auto_press_confirm_button = False
+    tixcraft_auto_press_computer_seat = True
     captcha_prompt_timeout_s = 60
     captcha_max_retries = 3
 
@@ -709,6 +713,7 @@ def MainMenu(root):
             captcha_assist = bool(config_dict["tixcraft"].get("captcha_assist", False))
             captcha_auto_ocr = bool(config_dict["tixcraft"].get("captcha_auto_ocr", False))
             auto_press_confirm_button = bool(config_dict["tixcraft"].get("auto_press_confirm_button", False))
+            tixcraft_auto_press_computer_seat = bool(config_dict["tixcraft"].get("auto_press_computer_seat", True))
             captcha_prompt_timeout_s = config_dict["tixcraft"].get("captcha_prompt_timeout_s", 60)
             captcha_max_retries = config_dict["tixcraft"].get("captcha_max_retries", 3)
 
@@ -1074,6 +1079,17 @@ def MainMenu(root):
     txt_captcha_max_retries_value = StringVar(frame_group_tixcraft, value=str(captcha_max_retries))
     txt_captcha_max_retries = Entry(frame_group_tixcraft, width=20, textvariable = txt_captcha_max_retries_value)
     txt_captcha_max_retries.grid(column=1, row=group_row_count, sticky = W)
+
+    group_row_count+=1
+
+    lbl_tixcraft_auto_press_computer_seat = Label(frame_group_tixcraft, text="Auto Press 電腦配位")
+    lbl_tixcraft_auto_press_computer_seat.grid(column=0, row=group_row_count, sticky = E)
+
+    global chk_state_tixcraft_auto_press_computer_seat
+    chk_state_tixcraft_auto_press_computer_seat = BooleanVar()
+    chk_state_tixcraft_auto_press_computer_seat.set(tixcraft_auto_press_computer_seat)
+    chk_tixcraft_auto_press_computer_seat = Checkbutton(frame_group_tixcraft, text="Enable", variable=chk_state_tixcraft_auto_press_computer_seat)
+    chk_tixcraft_auto_press_computer_seat.grid(column=1, row=group_row_count, sticky = W)
 
     global frame_group_tixcraft_index
     frame_group_tixcraft_index = row_count

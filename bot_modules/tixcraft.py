@@ -473,6 +473,52 @@ def _tixcraft_go_back_to_area(url=""):
     )
 
 
+TIXCRAFT_COMPUTER_SEAT_TEXTS = ("電腦配位", "電腦選位", "自動配位")
+
+
+def tixcraft_select_seat_mode(url):
+    """Prefer 電腦配位 when the page offers a seat-assignment choice.
+
+    tixcraft events can offer 電腦配位 (seats assigned by the system, the
+    faster path) and/or 自行選位 (a manual seat map). The bot only clicks a
+    visible, enabled control labelled 電腦配位, and only when the option is
+    enabled in settings. Manual seat maps are never automated: such a page is
+    left for the user.
+    """
+    ctx = get_context()
+    if '/ticket/ticket/' in url:
+        return False
+    if not getattr(ctx, "tixcraft_auto_press_computer_seat", True):
+        return False
+    if not is_page_loaded(ctx.driver):
+        return False
+
+    try:
+        candidates = ctx.driver.find_elements(
+            By.CSS_SELECTOR,
+            "a, button, label, input[type='button'], input[type='submit'], input[type='radio']",
+        )
+    except Exception:
+        return False
+
+    for el in candidates:
+        try:
+            if not el.is_displayed() or not el.is_enabled():
+                continue
+            label = (el.text or el.get_attribute("value") or "").strip()
+            if not label or not any(text in label for text in TIXCRAFT_COMPUTER_SEAT_TEXTS):
+                continue
+            if (el.tag_name or "").lower() == "input" and (el.get_attribute("type") or "").lower() == "radio":
+                if el.is_selected():
+                    return False
+            if _click_confirm_button_element(el):
+                print("Tixcraft: selected 電腦配位 (url=%s)" % url)
+                return True
+        except Exception:
+            continue
+    return False
+
+
 # PS: auto refresh condition 1: no keyword + no hyperlink.
 # PS: auto refresh condition 2: with keyword + no matching hyperlink.
 def area_auto_select(url):
