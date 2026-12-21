@@ -123,6 +123,17 @@ def _get_ocr_engine():
     return _ocr_engine, _ocr_engine_error
 
 
+def warm_up_ocr() -> bool:
+    """Load the OCR engine ahead of time so the first real CAPTCHA is fast.
+
+    Loading the ddddocr model costs a few hundred milliseconds, which would
+    otherwise be paid at the worst possible moment: while the ticket form is
+    already on screen. Returns True when an engine is ready.
+    """
+    engine, error = _get_ocr_engine()
+    return engine is not None and error is None
+
+
 def _preprocess_variants(image_bytes: bytes):
     """Yield candidate image byte strings, from the raw capture to enhanced."""
     yield image_bytes
@@ -391,6 +402,7 @@ class CaptchaAssist:
         out, or after the last capture/fill failure, so the caller can hand
         control back to the user. The order form is never submitted here.
         """
+        ocr_failures = 0
         for attempt in range(1, self.max_retries + 1):
             image_bytes = capture_captcha_image(driver, self.image_selectors)
             if image_bytes is None:
@@ -408,6 +420,16 @@ class CaptchaAssist:
                     logger.warning("CAPTCHA attempt %d/%d: OCR code '%s' did not fill", attempt, self.max_retries, code)
                 else:
                     logger.info("CAPTCHA attempt %d/%d: OCR produced no valid code", attempt, self.max_retries)
+                    ocr_failures += 1
+                    if not self.prompt_enabled:
+                        # The image cannot change without a page reload, so
+                        # re-running OCR only helps when the image had not
+                        # finished loading. One immediate retry covers that;
+                        # sleeping between attempts would only cost time while
+                        # the ticket form is on screen.
+                        if ocr_failures >= 2:
+                            return False
+                        continue
 
             if self.prompt_enabled:
                 code = prompt_user_for_code(image_bytes, self.timeout_s)

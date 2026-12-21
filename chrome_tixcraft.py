@@ -30,6 +30,7 @@ from captcha_assist import (
     CaptchaAssist,
     KHAM_CAPTCHA_IMAGE_SELECTORS,
     KHAM_VERIFY_CODE_SELECTOR,
+    warm_up_ocr,
 )
 
 from bot_modules.common import (
@@ -505,6 +506,15 @@ def main():
             except EOFError:
                 pass
         sys.exit(1)
+
+    if captcha_auto_ocr_enabled:
+        try:
+            if warm_up_ocr():
+                print("CAPTCHA OCR engine warmed up")
+            else:
+                print("CAPTCHA OCR engine unavailable; automatic recognition is off")
+        except Exception as exc:
+            print("CAPTCHA OCR warm-up failed: %s" % exc)
 
     last_url = ""
     is_verifyCode_editing = False

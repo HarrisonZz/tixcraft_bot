@@ -841,6 +841,48 @@ class ThreadingTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
 
 
 class UnitTests(unittest.TestCase):
+    def test_captcha_assist_stops_quickly_when_ocr_fails(self):
+        import captcha_assist
+
+        driver = MagicMock()
+        captures = {"n": 0}
+
+        def fake_capture(drv, selectors=None):
+            captures["n"] += 1
+            return b"image-bytes"
+
+        started = datetime.datetime.now()
+        with patch.object(captcha_assist, "capture_captcha_image", side_effect=fake_capture), \
+             patch.object(captcha_assist, "recognize_captcha", return_value=None):
+            assist = captcha_assist.CaptchaAssist(
+                timeout_s=1, max_retries=3, auto_ocr=True, prompt_enabled=False
+            )
+            self.assertFalse(assist.run(driver))
+        elapsed = (datetime.datetime.now() - started).total_seconds()
+
+        # The image cannot change without a reload, so only one immediate retry
+        # is allowed and no retry delay is paid.
+        self.assertEqual(captures["n"], 2)
+        self.assertLess(elapsed, 0.2)
+
+    def test_captcha_assist_fills_recognized_code(self):
+        import captcha_assist
+
+        driver = MagicMock()
+        with patch.object(captcha_assist, "capture_captcha_image", return_value=b"img"), \
+             patch.object(captcha_assist, "recognize_captcha", return_value="ab3d"), \
+             patch.object(captcha_assist, "fill_captcha", return_value=True) as fill:
+            assist = captcha_assist.CaptchaAssist(
+                timeout_s=1, max_retries=3, auto_ocr=True, prompt_enabled=False
+            )
+            self.assertTrue(assist.run(driver))
+        fill.assert_called_once()
+
+    def test_warm_up_ocr_never_raises(self):
+        import captcha_assist
+
+        self.assertIn(captcha_assist.warm_up_ocr(), (True, False))
+
     def test_tixcraft_handover_url_detection(self):
         self.assertTrue(bot._tixcraft_is_handover_url("https://tixcraft.com/ticket/order/27_demo/1"))
         self.assertTrue(bot._tixcraft_is_handover_url("https://tixcraft.com/ticket/payment/27_demo/1"))
