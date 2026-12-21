@@ -376,10 +376,41 @@ def _handle_native_alert(last_url):
     return False, False
 
 
+# Once tixcraft shows the order or payment page the ticket is secured and the
+# rest belongs to the user: the bot stops acting and never resumes, not even
+# when the user navigates back to an area page.
+_TIXCRAFT_HANDOVER_URL_MARKERS = ('/ticket/order', '/ticket/payment')
+
+_tixcraft_handover = {
+    "active": False,
+    "url": None,
+}
+
+
+def _tixcraft_is_handover_url(url):
+    return any(marker in url for marker in _TIXCRAFT_HANDOVER_URL_MARKERS)
+
+
+def _enter_tixcraft_handover(url):
+    state = _tixcraft_handover
+    if state["active"]:
+        return
+    state["active"] = True
+    state["url"] = url
+    print(
+        "Tixcraft: ticket secured (%s). The bot stops here; "
+        "order details and payment are yours to finish." % url
+    )
+
+
 def _dispatch_site_url(url, is_verifyCode_editing, answer_index):
     """Route the current URL to the appropriate ticketing site handler."""
     if 'tixcraft.com' in url:
-        if '/ticket/order' in url or '/ticket/payment' in url:
+        if _tixcraft_handover["active"]:
+            # The ticket is already secured, so tixcraft pages are left alone.
+            return is_verifyCode_editing, answer_index
+        if _tixcraft_is_handover_url(url):
+            _enter_tixcraft_handover(url)
             return is_verifyCode_editing, answer_index
         if tixcraft_redirect(url):
             return is_verifyCode_editing, answer_index
@@ -499,6 +530,12 @@ def main():
                 print("Bot resumed.")
                 was_paused = False
 
+            if _tixcraft_handover["active"]:
+                # Nothing left to automate: stay out of the way while the user
+                # finishes the order and payment.
+                time.sleep(1.0)
+                continue
+
             alert_handled, should_quit = _handle_native_alert(last_url)
             if should_quit:
                 break
@@ -537,6 +574,11 @@ def main():
             if url != last_url:
                 print(url)
             last_url = url
+
+            if 'tixcraft.com' in url and _tixcraft_is_handover_url(url):
+                _enter_tixcraft_handover(url)
+                time.sleep(1.0)
+                continue
 
             if is_cloudflare_challenge_page(url):
                 if not was_cf_paused:

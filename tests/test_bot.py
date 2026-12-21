@@ -212,6 +212,10 @@ class MockTicketingHandler(http.server.BaseHTTPRequestHandler):
             )
             return
 
+        if path.startswith("/ticket/order/"):
+            self._send_html("<html><body><h1>訂單確認</h1></body></html>")
+            return
+
         if path == "/ticket/area/26_stuck_click":
             self._send_html(
                 """
@@ -837,6 +841,13 @@ class ThreadingTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
 
 
 class UnitTests(unittest.TestCase):
+    def test_tixcraft_handover_url_detection(self):
+        self.assertTrue(bot._tixcraft_is_handover_url("https://tixcraft.com/ticket/order/27_demo/1"))
+        self.assertTrue(bot._tixcraft_is_handover_url("https://tixcraft.com/ticket/payment/27_demo/1"))
+        self.assertFalse(bot._tixcraft_is_handover_url("https://tixcraft.com/ticket/ticket/27_demo/1"))
+        self.assertFalse(bot._tixcraft_is_handover_url("https://tixcraft.com/ticket/area/27_demo/1"))
+        self.assertFalse(bot._tixcraft_is_handover_url("https://tixcraft.com/activity/game/27_demo"))
+
     def test_load_config_from_repo(self):
         cfg = bot.load_config()
         self.assertIsNotNone(cfg)
@@ -1697,6 +1708,28 @@ class SeleniumIntegrationTests(unittest.TestCase):
         self.assertTrue(bot.area_auto_select(self.driver.current_url))
         self.assertTrue(self.driver.current_url.endswith("/ticket/ticket/26_demo/one"))
         bot.ticket_number = "2"
+
+    def test_tixcraft_handover_stops_automation(self):
+        # Reaching the order page means the ticket is secured: the bot must stop
+        # and must not act again, not even after navigating back to an area page.
+        # The dispatcher only handles tixcraft URLs, so real tixcraft URLs are
+        # passed while the browser stays on the mock pages.
+        bot._tixcraft_handover["active"] = False
+        bot._tixcraft_handover["url"] = None
+        try:
+            self.driver.get(f"{self.base_url}/ticket/order/26_demo")
+            bot._dispatch_site_url("https://tixcraft.com/ticket/order/26_demo/1", False, -1)
+            self.assertTrue(bot._tixcraft_handover["active"])
+
+            bot.area_keyword = ""
+            bot.ticket_number = "2"
+            bot.area_auto_select_mode = bot.CONST_FROM_TOP_TO_BOTTOM
+            self.driver.get(f"{self.base_url}/ticket/area/26_demo/1")
+            bot._dispatch_site_url("https://tixcraft.com/ticket/area/26_demo/1", False, -1)
+            self.assertTrue(self.driver.current_url.endswith("/ticket/area/26_demo/1"))
+        finally:
+            bot._tixcraft_handover["active"] = False
+            bot._tixcraft_handover["url"] = None
 
     def test_tixcraft_area_click_escalates_to_script_click(self):
         # A plain click can be accepted without moving the page. The bot has to
