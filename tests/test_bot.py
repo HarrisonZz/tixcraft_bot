@@ -1709,27 +1709,31 @@ class SeleniumIntegrationTests(unittest.TestCase):
         self.assertTrue(self.driver.current_url.endswith("/ticket/ticket/26_demo/one"))
         bot.ticket_number = "2"
 
-    def test_tixcraft_handover_stops_automation(self):
-        # Reaching the order page means the ticket is secured: the bot must stop
-        # and must not act again, not even after navigating back to an area page.
-        # The dispatcher only handles tixcraft URLs, so real tixcraft URLs are
-        # passed while the browser stays on the mock pages.
-        bot._tixcraft_handover["active"] = False
-        bot._tixcraft_handover["url"] = None
+    def test_tixcraft_auto_pauses_on_order_page(self):
+        # Reaching the order page means the ticket is secured: the bot pauses
+        # itself there. It is the normal pause, so resuming brings the bot back,
+        # and the same page must not pause it a second time.
+        bot._tixcraft_auto_paused["url"] = None
         try:
-            self.driver.get(f"{self.base_url}/ticket/order/26_demo")
-            bot._dispatch_site_url("https://tixcraft.com/ticket/order/26_demo/1", False, -1)
-            self.assertTrue(bot._tixcraft_handover["active"])
+            order_url = "https://tixcraft.com/ticket/order/26_demo/1"
+            self.assertTrue(bot._tixcraft_auto_pause_on_handover(order_url))
+            self.assertTrue(bot.is_bot_paused())
 
+            # Resuming while still on the order page must not pause again.
+            bot.set_bot_paused(False)
+            self.assertFalse(bot._tixcraft_auto_pause_on_handover(order_url))
+            self.assertFalse(bot.is_bot_paused())
+
+            # After resuming, the bot acts on tixcraft pages again.
             bot.area_keyword = ""
             bot.ticket_number = "2"
             bot.area_auto_select_mode = bot.CONST_FROM_TOP_TO_BOTTOM
             self.driver.get(f"{self.base_url}/ticket/area/26_demo/1")
             bot._dispatch_site_url("https://tixcraft.com/ticket/area/26_demo/1", False, -1)
-            self.assertTrue(self.driver.current_url.endswith("/ticket/area/26_demo/1"))
+            self.assertTrue(self.driver.current_url.endswith("/ticket/ticket/26_demo/a1"))
         finally:
-            bot._tixcraft_handover["active"] = False
-            bot._tixcraft_handover["url"] = None
+            bot.set_bot_paused(False)
+            bot._tixcraft_auto_paused["url"] = None
 
     def test_tixcraft_area_click_escalates_to_script_click(self):
         # A plain click can be accepted without moving the page. The bot has to

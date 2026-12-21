@@ -377,40 +377,36 @@ def _handle_native_alert(last_url):
 
 
 # Once tixcraft shows the order or payment page the ticket is secured and the
-# rest belongs to the user: the bot stops acting and never resumes, not even
-# when the user navigates back to an area page.
+# rest belongs to the user, so the bot pauses itself there. It is the normal
+# pause: resuming it brings the bot back, and the same page is never paused
+# twice, so resuming while still on the order page does not undo the resume.
 _TIXCRAFT_HANDOVER_URL_MARKERS = ('/ticket/order', '/ticket/payment')
 
-_tixcraft_handover = {
-    "active": False,
-    "url": None,
-}
+_tixcraft_auto_paused = {"url": None}
 
 
 def _tixcraft_is_handover_url(url):
     return any(marker in url for marker in _TIXCRAFT_HANDOVER_URL_MARKERS)
 
 
-def _enter_tixcraft_handover(url):
-    state = _tixcraft_handover
-    if state["active"]:
-        return
-    state["active"] = True
+def _tixcraft_auto_pause_on_handover(url):
+    """Pause the bot the first time it sees a given order/payment page."""
+    state = _tixcraft_auto_paused
+    if state["url"] == url:
+        return False
     state["url"] = url
     print(
-        "Tixcraft: ticket secured (%s). The bot stops here; "
+        "Tixcraft: ticket secured (%s). The bot is paused; "
         "order details and payment are yours to finish." % url
     )
+    set_bot_paused(True)
+    return True
 
 
 def _dispatch_site_url(url, is_verifyCode_editing, answer_index):
     """Route the current URL to the appropriate ticketing site handler."""
     if 'tixcraft.com' in url:
-        if _tixcraft_handover["active"]:
-            # The ticket is already secured, so tixcraft pages are left alone.
-            return is_verifyCode_editing, answer_index
         if _tixcraft_is_handover_url(url):
-            _enter_tixcraft_handover(url)
             return is_verifyCode_editing, answer_index
         if tixcraft_redirect(url):
             return is_verifyCode_editing, answer_index
@@ -530,12 +526,6 @@ def main():
                 print("Bot resumed.")
                 was_paused = False
 
-            if _tixcraft_handover["active"]:
-                # Nothing left to automate: stay out of the way while the user
-                # finishes the order and payment.
-                time.sleep(1.0)
-                continue
-
             alert_handled, should_quit = _handle_native_alert(last_url)
             if should_quit:
                 break
@@ -576,8 +566,7 @@ def main():
             last_url = url
 
             if 'tixcraft.com' in url and _tixcraft_is_handover_url(url):
-                _enter_tixcraft_handover(url)
-                time.sleep(1.0)
+                _tixcraft_auto_pause_on_handover(url)
                 continue
 
             if is_cloudflare_challenge_page(url):
