@@ -912,6 +912,56 @@ class UnitTests(unittest.TestCase):
         self.assertTrue(bot._is_driver_closed_error(Exception("chrome not reachable")))
         self.assertFalse(bot._is_driver_closed_error(Exception("some unrelated error")))
 
+    def _make_alert_driver(self, text):
+        alert = MagicMock()
+        alert.text = text
+        driver_mock = MagicMock()
+        driver_mock.switch_to.alert = alert
+        return driver_mock, alert
+
+    def test_handle_native_alert_accepts_known_alert(self):
+        driver_mock, alert = self._make_alert_driver("尚未啟售")
+        with patch.object(bot, "driver", driver_mock), patch.object(bot.time, "sleep"):
+            handled, should_quit = bot._handle_native_alert(
+                "https://tixcraft.com/activity/game/26_demo"
+            )
+        self.assertTrue(handled)
+        self.assertFalse(should_quit)
+        alert.accept.assert_called_once()
+
+    def test_handle_native_alert_accepts_tixcraft_sold_out_alert(self):
+        driver_mock, alert = self._make_alert_driver("此區域票券已售完")
+        with patch.object(bot, "driver", driver_mock), \
+             patch.object(bot, "_tixcraft_go_back_to_area") as go_back:
+            handled, should_quit = bot._handle_native_alert(
+                "https://tixcraft.com/ticket/ticket/26_demo/a1"
+            )
+        self.assertTrue(handled)
+        self.assertFalse(should_quit)
+        alert.accept.assert_called_once()
+        go_back.assert_called_once()
+
+    def test_handle_native_alert_leaves_unknown_alert_open(self):
+        driver_mock, alert = self._make_alert_driver("驗證碼錯誤")
+        with patch.object(bot, "driver", driver_mock):
+            handled, should_quit = bot._handle_native_alert(
+                "https://tixcraft.com/ticket/ticket/26_demo/a1"
+            )
+        self.assertTrue(handled)
+        self.assertFalse(should_quit)
+        alert.accept.assert_not_called()
+        alert.dismiss.assert_not_called()
+
+    def test_handle_native_alert_without_alert(self):
+        driver_mock = MagicMock()
+        type(driver_mock.switch_to).alert = property(
+            lambda self: (_ for _ in ()).throw(bot.NoAlertPresentException())
+        )
+        with patch.object(bot, "driver", driver_mock):
+            self.assertEqual(
+                bot._handle_native_alert("https://tixcraft.com/"), (False, False)
+            )
+
     def test_unsupported_browser_raises(self):
         with self.assertRaises(ValueError):
             bot.create_driver("safari")

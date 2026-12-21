@@ -283,38 +283,68 @@ _DEFAULT_CLOSE_ALERT_TEXT = (
 )
 
 
+_UNMATCHED_ALERT_LOG = {"text": None, "next_log": 0.0}
+_UNMATCHED_ALERT_LOG_INTERVAL_S = 30.0
+
+
+def _log_unmatched_alert(text):
+    """Report an alert the bot does not know how to close.
+
+    Only a human can decide whether such an alert should be accepted or
+    dismissed, so it is left open and the main loop keeps waiting. Without
+    this message the bot would spin silently on a blocking dialog.
+    """
+    now = time.time()
+    if _UNMATCHED_ALERT_LOG["text"] != text or now >= _UNMATCHED_ALERT_LOG["next_log"]:
+        print("unhandled alert, waiting for manual action: %s" % text)
+        _UNMATCHED_ALERT_LOG["text"] = text
+        _UNMATCHED_ALERT_LOG["next_log"] = now + _UNMATCHED_ALERT_LOG_INTERVAL_S
+
+
 def _handle_native_alert(last_url):
-    """Handle any open browser alert. Returns (should_continue, should_quit)."""
+    """Handle any open browser alert. Returns (should_continue, should_quit).
+
+    ``should_continue`` is True whenever an alert is open: either the bot closed
+    a known one, or it is an unrecognised alert that is deliberately left open
+    for the user. It is never True for an alert that was silently ignored.
+    """
     try:
         alert = driver.switch_to.alert if driver is not None else None
         if alert is None:
-            print("alert3 not detected")
             return False, False
 
-        if alert.text is not None:
-            is_match_auto_close = any(txt in alert.text for txt in _DEFAULT_CLOSE_ALERT_TEXT)
-            is_kham_sold_out_alert = (
-                'kham.com.tw' in last_url
-                and any(txt in alert.text for txt in (KHAM_SOLD_OUT_TEXTS + KHAM_INSUFFICIENT_SEAT_TEXTS))
-            )
-            alert_lower = alert.text.lower()
-            is_tixcraft_sold_out_alert = (
-                'tixcraft.com' in last_url
-                and any(txt in alert_lower for txt in (TIXCRAFT_SOLD_OUT_TEXTS + TIXCRAFT_INSUFFICIENT_SEAT_TEXTS))
-            )
-            if is_match_auto_close or is_kham_sold_out_alert or is_tixcraft_sold_out_alert:
-                alert.accept()
-                print("alert3 accepted")
-                if is_kham_sold_out_alert and (
-                    'UTK0205_.aspx' in last_url or 'UTK0201_001.aspx' in last_url
-                ):
-                    _kham_go_back()
-                elif is_tixcraft_sold_out_alert and '/ticket/ticket/' in last_url:
-                    _tixcraft_go_back_to_area(last_url)
-                else:
-                    time.sleep(0.5)
+        alert_text = alert.text
+        if alert_text is None:
+            return False, False
+
+        is_match_auto_close = any(txt in alert_text for txt in _DEFAULT_CLOSE_ALERT_TEXT)
+        is_kham_sold_out_alert = (
+            'kham.com.tw' in last_url
+            and any(txt in alert_text for txt in (KHAM_SOLD_OUT_TEXTS + KHAM_INSUFFICIENT_SEAT_TEXTS))
+        )
+        alert_lower = alert_text.lower()
+        is_tixcraft_sold_out_alert = (
+            'tixcraft.com' in last_url
+            and any(txt in alert_lower for txt in (TIXCRAFT_SOLD_OUT_TEXTS + TIXCRAFT_INSUFFICIENT_SEAT_TEXTS))
+        )
+        if is_match_auto_close or is_kham_sold_out_alert or is_tixcraft_sold_out_alert:
+            alert.accept()
+            print("alert3 accepted")
+            _UNMATCHED_ALERT_LOG["text"] = None
+            if is_kham_sold_out_alert and (
+                'UTK0205_.aspx' in last_url or 'UTK0201_001.aspx' in last_url
+            ):
+                _kham_go_back()
+            elif is_tixcraft_sold_out_alert and '/ticket/ticket/' in last_url:
+                _tixcraft_go_back_to_area(last_url)
+            else:
+                time.sleep(0.5)
             return True, False
+
+        _log_unmatched_alert(alert_text)
+        return True, False
     except NoAlertPresentException:
+        _UNMATCHED_ALERT_LOG["text"] = None
         return False, False
     except NoSuchWindowException:
         try:
