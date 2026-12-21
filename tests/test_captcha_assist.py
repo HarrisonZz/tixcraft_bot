@@ -237,6 +237,18 @@ class CaptchaAssistTests(unittest.TestCase):
 
         self.assertEqual(captcha_assist.recognize_captcha(b"image", engine=engine), "aB12")
 
+    def test_preprocess_yields_raw_and_contrast_only(self):
+        from io import BytesIO
+
+        from PIL import Image
+
+        buffer = BytesIO()
+        Image.new("RGB", (120, 100), (255, 255, 255)).save(buffer, format="PNG")
+
+        variants = list(captcha_assist._preprocess_variants(buffer.getvalue()))
+
+        self.assertEqual(len(variants), 2)
+
     def test_recognize_captcha_tries_variants_until_valid(self):
         engine = MagicMock()
         engine.classification.side_effect = ["??", "aB12"]

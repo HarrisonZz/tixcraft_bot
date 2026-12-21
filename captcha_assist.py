@@ -226,7 +226,14 @@ def warm_up_ocr() -> bool:
 
 
 def _preprocess_variants(image_bytes: bytes):
-    """Yield candidate image byte strings, from the raw capture to enhanced."""
+    """Yield candidate image byte strings, from the raw capture to enhanced.
+
+    Two candidates only: the picture as captured, and a grayscale autocontrast
+    version. ddddocr rescales every input to a fixed height of 64, so enlarging
+    the picture first only changes the interpolation path and not the
+    information the model sees; the extra classification call cost time on the
+    unreadable path without ever producing a code.
+    """
     yield image_bytes
 
     try:
@@ -236,15 +243,9 @@ def _preprocess_variants(image_bytes: bytes):
     except Exception:
         return
 
-    resampling = getattr(Image, "Resampling", Image)
     gray = ImageOps.autocontrast(source.convert("L"))
     buffer = BytesIO()
     gray.save(buffer, format="PNG")
-    yield buffer.getvalue()
-
-    upscaled = gray.resize((gray.width * 3, gray.height * 3), resampling.LANCZOS)
-    buffer = BytesIO()
-    upscaled.save(buffer, format="PNG")
     yield buffer.getvalue()
 
 
