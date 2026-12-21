@@ -576,11 +576,10 @@ def ticket_number_auto_fill(url, form_select):
 
     if select is not None:
         selected = False
+        target = str(ctx.ticket_number).strip()
         for attempt in (
-            lambda: select.select_by_visible_text(ctx.ticket_number),
-            lambda: select.select_by_value(ctx.ticket_number),
-            lambda: select.select_by_visible_text("1"),
-            lambda: select.select_by_value("1"),
+            lambda: select.select_by_visible_text(target),
+            lambda: select.select_by_value(target),
         ):
             try:
                 attempt()
@@ -588,8 +587,24 @@ def ticket_number_auto_fill(url, form_select):
                 break
             except Exception as exc:
                 print("select ticket_number attempt fail:", exc)
+
+        if not selected and target != "1":
+            # The area cannot supply the requested quantity; say so before
+            # silently buying a single ticket instead.
+            print("Tixcraft: %s tickets are not available here; falling back to 1 ticket" % target)
+            for attempt in (
+                lambda: select.select_by_visible_text("1"),
+                lambda: select.select_by_value("1"),
+            ):
+                try:
+                    attempt()
+                    selected = True
+                    break
+                except Exception as exc:
+                    print("select fallback ticket_number attempt fail:", exc)
+
         if not selected:
-            print("unable to select ticket_number:", ctx.ticket_number)
+            print("unable to select ticket_number:", target)
 
     # Focus verify code input so the user can enter the verification code manually.
     try:
@@ -726,8 +741,109 @@ def tixcraft_press_confirm_button():
     return ret
 
 
+# Automatic submits are capped per page so a rejected verification code can
+# never turn into an endless submit loop.
+TIXCRAFT_MAX_AUTO_CONFIRM_PER_URL = 5
+
+_tixcraft_confirm_state = {
+    "url": None,
+    "code": None,
+    "count": 0,
+    "warned": False,
+    "cap_warned": False,
+}
+
+
+def _tixcraft_reset_confirm_state(url):
+    state = _tixcraft_confirm_state
+    if state["url"] != url:
+        state["url"] = url
+        state["code"] = None
+        state["count"] = 0
+        state["warned"] = False
+        state["cap_warned"] = False
+
+
+def _tixcraft_verify_code_value():
+    """Return the current value of the verification code input (may be empty)."""
+    ctx = get_context()
+    try:
+        el = ctx.driver.find_element(By.ID, 'TicketForm_verifyCode')
+    except Exception:
+        return ""
+    try:
+        return (el.get_attribute("value") or "").strip()
+    except Exception:
+        return ""
+
+
+def _tixcraft_form_needs_refill(form_select):
+    """True when a reloaded ticket page reset the quantity or the agreement."""
+    ctx = get_context()
+    try:
+        selected_option = ctx.Select(form_select).first_selected_option
+        selected_value = (selected_option.get_attribute("value") or "").strip()
+        selected_text = (selected_option.text or "").strip()
+        if selected_value in ("", "0") or selected_text in ("", "0"):
+            return True
+    except Exception as exc:
+        print("query selected option fail")
+        print(exc)
+        return True
+
+    try:
+        agree = ctx.driver.find_element(By.ID, 'TicketForm_agree')
+        if not agree.is_selected():
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _tixcraft_maybe_press_confirm(url):
+    """Press 確認張數 only while a verification code is present.
+
+    The code may come from OCR or from the user typing it while the bot keeps
+    watching the field, so a human-typed code is still submitted. The same
+    (url, code) pair is never submitted twice and the number of automatic
+    submits per page is capped.
+    """
+    ctx = get_context()
+    state = _tixcraft_confirm_state
+
+    code = _tixcraft_verify_code_value()
+    if not code:
+        if not state["warned"]:
+            print("Tixcraft: verification code is empty, not pressing the confirm button")
+            state["warned"] = True
+        return False
+    state["warned"] = False
+
+    if state["code"] == code:
+        return False
+
+    if state["count"] >= TIXCRAFT_MAX_AUTO_CONFIRM_PER_URL:
+        if not state["cap_warned"]:
+            print(
+                "Tixcraft: reached %d automatic submits on this page; waiting for manual action"
+                % TIXCRAFT_MAX_AUTO_CONFIRM_PER_URL
+            )
+            state["cap_warned"] = True
+        return False
+
+    if not ctx.tixcraft_press_confirm_button():
+        return False
+
+    state["code"] = code
+    state["count"] += 1
+    print("pressed confirm ticket quantity button")
+    return True
+
+
 def tixcraft_ticket_main(url, is_verifyCode_editing):
     ctx = get_context()
+    _tixcraft_reset_confirm_state(url)
+
     form_select = None
     for selector in ('.mobile-select', 'select[id^="TicketForm_ticketPrice"]', '#TicketForm select'):
         try:
@@ -745,13 +861,12 @@ def tixcraft_ticket_main(url, is_verifyCode_editing):
         print("find select fail")
         return is_verifyCode_editing
 
-    try:
-        selected_option = ctx.Select(form_select).first_selected_option
-        if selected_option.text.strip() == "0" or selected_option.get_attribute("value") == "0":
-            is_verifyCode_editing = False
-    except Exception as exc:
-        print("query selected option fail")
-        print(exc)
+    if is_verifyCode_editing and _tixcraft_form_needs_refill(form_select):
+        # The page came back after a rejected submit; fill it again and allow
+        # the new verification code to be submitted.
+        print("Tixcraft: ticket form was reset, refilling quantity and agreement")
+        is_verifyCode_editing = False
+        _tixcraft_confirm_state["code"] = None
 
     if not is_verifyCode_editing:
         ctx.ticket_number_auto_fill(url, form_select)
@@ -769,8 +884,7 @@ def tixcraft_ticket_main(url, is_verifyCode_editing):
         except Exception as exc:
             print(exc)
 
-        if ctx.auto_press_confirm_button_enabled:
-            if ctx.tixcraft_press_confirm_button():
-                print("pressed confirm ticket quantity button")
+    if ctx.auto_press_confirm_button_enabled:
+        _tixcraft_maybe_press_confirm(url)
 
     return is_verifyCode_editing

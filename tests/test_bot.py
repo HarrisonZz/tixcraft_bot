@@ -141,7 +141,7 @@ class MockTicketingHandler(http.server.BaseHTTPRequestHandler):
                     </select>
                     <input type="checkbox" id="TicketForm_agree" />
                     <input type="text" id="TicketForm_verifyCode" />
-                    <button id="TicketForm_submit" type="button" onclick="document.body.setAttribute('data-confirmed','1')">確認張數</button>
+                    <button id="TicketForm_submit" type="button" onclick="var n=parseInt(document.body.getAttribute('data-confirmed')||'0',10)+1; document.body.setAttribute('data-confirmed', String(n));">確認張數</button>
                   </form>
                 </body></html>
                 """
@@ -1368,14 +1368,102 @@ class SeleniumIntegrationTests(unittest.TestCase):
             self.driver.execute_script('return document.getElementById("TicketForm_agree").checked;')
         )
 
+    def _reset_tixcraft_confirm_state(self):
+        bot._tixcraft_confirm_state.update(
+            {"url": None, "code": None, "count": 0, "warned": False, "cap_warned": False}
+        )
+
+    def _fill_verify_code(self, code):
+        self.driver.execute_script(
+            'document.getElementById("TicketForm_verifyCode").value = arguments[0];',
+            code,
+        )
+
+    def _confirmed_count(self):
+        return self.driver.execute_script("return document.body.getAttribute('data-confirmed');")
+
     def test_tixcraft_ticket_main_auto_presses_confirm_button(self):
+        self._reset_tixcraft_confirm_state()
+        bot.auto_press_confirm_button_enabled = True
+        bot.ticket_number = "2"
+        self.driver.get(f"{self.base_url}/ticket/ticket/26_demo/a1")
+        self._fill_verify_code("AB12")
+        editing = bot.tixcraft_ticket_main(self.driver.current_url, False)
+        self.assertTrue(editing)
+        self.assertEqual(self._confirmed_count(), "1")
+
+    def test_tixcraft_ticket_main_does_not_press_confirm_without_code(self):
+        self._reset_tixcraft_confirm_state()
         bot.auto_press_confirm_button_enabled = True
         bot.ticket_number = "2"
         self.driver.get(f"{self.base_url}/ticket/ticket/26_demo/a1")
         editing = bot.tixcraft_ticket_main(self.driver.current_url, False)
         self.assertTrue(editing)
-        confirmed = self.driver.execute_script("return document.body.getAttribute('data-confirmed');")
-        self.assertEqual(confirmed, "1")
+        self.assertIsNone(self._confirmed_count())
+
+    def test_tixcraft_ticket_main_presses_confirm_once_after_manual_code(self):
+        self._reset_tixcraft_confirm_state()
+        bot.auto_press_confirm_button_enabled = True
+        bot.ticket_number = "2"
+        self.driver.get(f"{self.base_url}/ticket/ticket/26_demo/a1")
+        editing = bot.tixcraft_ticket_main(self.driver.current_url, False)
+        self.assertTrue(editing)
+        self.assertIsNone(self._confirmed_count())
+
+        # The user types the code while the bot keeps watching the field.
+        self._fill_verify_code("AB12")
+        editing = bot.tixcraft_ticket_main(self.driver.current_url, editing)
+        self.assertTrue(editing)
+        self.assertEqual(self._confirmed_count(), "1")
+
+        # The same code must not be submitted again on the next loop.
+        bot.tixcraft_ticket_main(self.driver.current_url, editing)
+        self.assertEqual(self._confirmed_count(), "1")
+
+    def test_tixcraft_ticket_main_refills_after_form_reset(self):
+        self._reset_tixcraft_confirm_state()
+        bot.auto_press_confirm_button_enabled = True
+        bot.ticket_number = "2"
+        self.driver.get(f"{self.base_url}/ticket/ticket/26_demo/a1")
+        editing = bot.tixcraft_ticket_main(self.driver.current_url, False)
+        self._fill_verify_code("AB12")
+        editing = bot.tixcraft_ticket_main(self.driver.current_url, editing)
+        self.assertEqual(self._confirmed_count(), "1")
+
+        # Simulate a rejected submit: the page comes back with quantity 0,
+        # an unchecked agreement box and a new, empty verification code.
+        self.driver.execute_script(
+            'document.getElementById("TicketForm_ticketPrice_01").value = "0";'
+            'document.getElementById("TicketForm_agree").checked = false;'
+            'document.getElementById("TicketForm_verifyCode").value = "";'
+        )
+        editing = bot.tixcraft_ticket_main(self.driver.current_url, True)
+        self.assertTrue(editing)
+        self.assertEqual(
+            self.driver.execute_script('return document.getElementById("TicketForm_ticketPrice_01").value;'),
+            "2",
+        )
+        self.assertTrue(
+            self.driver.execute_script('return document.getElementById("TicketForm_agree").checked;')
+        )
+        # Still no code, so nothing is submitted again.
+        self.assertEqual(self._confirmed_count(), "1")
+
+        self._fill_verify_code("CD34")
+        bot.tixcraft_ticket_main(self.driver.current_url, editing)
+        self.assertEqual(self._confirmed_count(), "2")
+
+    def test_tixcraft_ticket_main_stops_auto_confirm_after_cap(self):
+        self._reset_tixcraft_confirm_state()
+        bot.auto_press_confirm_button_enabled = True
+        bot.ticket_number = "2"
+        self.driver.get(f"{self.base_url}/ticket/ticket/26_demo/a1")
+        bot._tixcraft_confirm_state.update(
+            {"url": self.driver.current_url, "count": bot.TIXCRAFT_MAX_AUTO_CONFIRM_PER_URL}
+        )
+        self._fill_verify_code("EF56")
+        bot.tixcraft_ticket_main(self.driver.current_url, False)
+        self.assertIsNone(self._confirmed_count())
 
     def test_tixcraft_parse_area_remaining(self):
         self.assertEqual(bot._tixcraft_parse_area_remaining("搖滾A區 4800 已售完"), 0)
