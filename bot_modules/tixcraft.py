@@ -475,6 +475,10 @@ def _tixcraft_go_back_to_area(url=""):
 
 TIXCRAFT_COMPUTER_SEAT_TEXTS = ("電腦配位", "電腦選位", "自動配位")
 
+# The main loop runs every 0.1s, so a control that does not navigate away
+# would otherwise be clicked again and again.
+_tixcraft_seat_mode_clicked = {"url": None}
+
 
 def tixcraft_select_seat_mode(url):
     """Prefer 電腦配位 when the page offers a seat-assignment choice.
@@ -487,6 +491,8 @@ def tixcraft_select_seat_mode(url):
     """
     ctx = get_context()
     if '/ticket/ticket/' in url:
+        return False
+    if _tixcraft_seat_mode_clicked["url"] == url:
         return False
     if not getattr(ctx, "tixcraft_auto_press_computer_seat", True):
         return False
@@ -512,6 +518,7 @@ def tixcraft_select_seat_mode(url):
                 if el.is_selected():
                     return False
             if _click_confirm_button_element(el):
+                _tixcraft_seat_mode_clicked["url"] = url
                 print("Tixcraft: selected 電腦配位 (url=%s)" % url)
                 return True
         except Exception:

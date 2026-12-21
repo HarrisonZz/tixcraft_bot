@@ -158,6 +158,7 @@ from bot_modules.tixcraft import (
     _tixcraft_maybe_press_confirm,
     _tixcraft_target_ticket_count,
     _tixcraft_sale_time_pending,
+    _tixcraft_seat_mode_clicked,
     _tixcraft_verify_code_value,
     area_auto_select,
     date_auto_select,

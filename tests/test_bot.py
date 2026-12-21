@@ -161,7 +161,7 @@ class MockTicketingHandler(http.server.BaseHTTPRequestHandler):
                 <html><body>
                   <div class="seat-mode">
                     <button id="self_seat" type="button" onclick="document.body.setAttribute('data-seat-mode','self')">自行選位</button>
-                    <button id="computer_seat" type="button" onclick="document.body.setAttribute('data-seat-mode','computer')">電腦配位</button>
+                    <button id="computer_seat" type="button" onclick="var n=parseInt(document.body.getAttribute('data-seat-clicks')||'0',10)+1; document.body.setAttribute('data-seat-clicks', String(n)); document.body.setAttribute('data-seat-mode','computer');">電腦配位</button>
                   </div>
                   <div class="zone">
                     <a href="/ticket/ticket/26_demo/a1">A1 Zone $3800</a>
@@ -1438,6 +1438,7 @@ class SeleniumIntegrationTests(unittest.TestCase):
 
     def test_tixcraft_select_seat_mode_prefers_computer_seat(self):
         bot.tixcraft_auto_press_computer_seat = True
+        bot._tixcraft_seat_mode_clicked["url"] = None
         self.driver.get(f"{self.base_url}/ticket/area/26_seatmode")
         self.assertTrue(bot.tixcraft_select_seat_mode(self.driver.current_url))
         self.assertEqual(
@@ -1445,8 +1446,21 @@ class SeleniumIntegrationTests(unittest.TestCase):
             "computer",
         )
 
+    def test_tixcraft_select_seat_mode_clicks_once_per_page(self):
+        bot.tixcraft_auto_press_computer_seat = True
+        bot._tixcraft_seat_mode_clicked["url"] = None
+        self.driver.get(f"{self.base_url}/ticket/area/26_seatmode")
+        self.assertTrue(bot.tixcraft_select_seat_mode(self.driver.current_url))
+        # The main loop keeps calling this every 0.1s on the same page.
+        self.assertFalse(bot.tixcraft_select_seat_mode(self.driver.current_url))
+        self.assertEqual(
+            self.driver.execute_script("return document.body.getAttribute('data-seat-clicks');"),
+            "1",
+        )
+
     def test_tixcraft_select_seat_mode_disabled(self):
         bot.tixcraft_auto_press_computer_seat = False
+        bot._tixcraft_seat_mode_clicked["url"] = None
         self.driver.get(f"{self.base_url}/ticket/area/26_seatmode")
         self.assertFalse(bot.tixcraft_select_seat_mode(self.driver.current_url))
         self.assertIsNone(
