@@ -169,6 +169,26 @@ class CaptchaAssistTests(unittest.TestCase):
         self.assertTrue(captcha_assist.fill_captcha(driver, "AB12"))
         driver.execute_script.assert_called_once()
 
+    def test_fill_falls_back_to_js_when_keys_are_dropped_silently(self):
+        driver = MagicMock()
+        verify_input = driver.find_element.return_value
+        state = {"value": ""}
+
+        def get_attribute(name):
+            return state["value"] if name == "value" else None
+
+        def execute_script(script, element, code):
+            state["value"] = code
+
+        verify_input.get_attribute.side_effect = get_attribute
+        driver.execute_script.side_effect = execute_script
+
+        # send_keys reports success but the field stays empty, as on a page
+        # that swallows keydown or a window that is not in the foreground.
+        self.assertTrue(captcha_assist.fill_captcha(driver, "aB3d"))
+        driver.execute_script.assert_called_once()
+        verify_input.send_keys.assert_called_once_with("aB3d")
+
     def test_fill_returns_false_when_value_differs(self):
         driver = MagicMock()
         driver.find_element.return_value.get_attribute.return_value = "AB1"

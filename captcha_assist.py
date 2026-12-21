@@ -452,12 +452,21 @@ def fill_captcha(driver, code: str, selector=None) -> bool:
     effective_selector = selector or VERIFY_CODE_SELECTOR
     try:
         verify_input = driver.find_element(By.CSS_SELECTOR, effective_selector)
+        typed = False
         try:
             verify_input.click()
             verify_input.clear()
             verify_input.send_keys(code)
-        except WebDriverException:
-            # Fall back to JS when overlays (e.g. cookie banners) intercept clicks.
+            typed = True
+        except WebDriverException as exc:
+            # Overlays such as cookie banners can intercept the click.
+            logger.info("Typing the CAPTCHA code failed (%s); setting the value directly", exc)
+
+        if not typed or verify_input.get_attribute("value") != code:
+            # Keys can also be dropped without raising. On the live tixCraft
+            # ticket page send_keys reported success while the field stayed
+            # empty, so the value is written directly whenever typing did not
+            # land. The input/change events keep page-side listeners working.
             driver.execute_script(
                 'var el = arguments[0], val = arguments[1];'
                 'el.scrollIntoView({block: "center", inline: "center"});'
