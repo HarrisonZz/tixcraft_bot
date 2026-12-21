@@ -95,6 +95,37 @@ class MockTicketingHandler(http.server.BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/activity/game/26_presale_past":
+            MockTicketingHandler.refresh_hits += 1
+            sale_time = (datetime.datetime.now() - datetime.timedelta(minutes=5)).strftime("%Y/%m/%d %H:%M:%S")
+            self._send_html(
+                "<html><body><div id='gameList'><p>售票時間：" + sale_time + "</p></div></body></html>"
+            )
+            return
+
+        if path == "/ticket/area/26_nozone":
+            MockTicketingHandler.refresh_hits += 1
+            self._send_html("<html><body><p>請選擇選位方式</p></body></html>")
+            return
+
+        if path == "/ticket/ticket/26_demo/no_select":
+            self._send_html("<html><body><p>請先選擇座位</p></body></html>")
+            return
+
+        if path == "/ticket/ticket/26_demo/placeholder":
+            self._send_html(
+                """
+                <html><body>
+                  <form id="TicketForm">
+                    <select class="mobile-select" id="TicketForm_ticketPrice_03">
+                      <option value="" selected>請選擇</option>
+                    </select>
+                  </form>
+                </body></html>
+                """
+            )
+            return
+
         if path.startswith("/ticket/area/26_demo/"):
             self._send_html(
                 """
@@ -902,9 +933,14 @@ class UnitTests(unittest.TestCase):
         self.assertIsNone(bot._tixcraft_parse_sale_datetime(""))
         self.assertIsNone(bot._tixcraft_parse_sale_datetime("no date or time here"))
 
-    def test_tixcraft_wait_until_sale_time_past_returns_immediately(self):
+    def test_tixcraft_sale_time_pending(self):
         start = datetime.datetime.now()
-        bot._tixcraft_wait_until_sale_time(bot.datetime.now() - datetime.timedelta(seconds=1))
+        self.assertFalse(
+            bot._tixcraft_sale_time_pending(bot.datetime.now() - datetime.timedelta(seconds=1))
+        )
+        self.assertTrue(
+            bot._tixcraft_sale_time_pending(bot.datetime.now() + datetime.timedelta(seconds=30))
+        )
         self.assertLess((datetime.datetime.now() - start).total_seconds(), 0.5)
 
     def test_driver_closed_error_detection(self):
@@ -1317,9 +1353,9 @@ class SeleniumIntegrationTests(unittest.TestCase):
         self.assertFalse(bot.area_auto_select(self.driver.current_url))
         self.assertGreater(MockTicketingHandler.refresh_hits, hits_before)
 
-    def test_tixcraft_date_not_on_sale_waits_for_sale_time(self):
-        # When the date page advertises a future sale time, the bot should wait
-        # until that time instead of refreshing continuously.
+    def test_tixcraft_date_not_on_sale_does_not_block_or_refresh(self):
+        # When the date page advertises a future sale time the bot must neither
+        # block the main loop nor hammer the page with refreshes.
         bot.date_keyword = ""
         bot.date_auto_select_mode = bot.CONST_FROM_TOP_TO_BOTTOM
         MockTicketingHandler.refresh_hits = 0
@@ -1330,10 +1366,33 @@ class SeleniumIntegrationTests(unittest.TestCase):
         self.assertFalse(bot.date_auto_select(self.driver.current_url))
         elapsed = (datetime.datetime.now() - start).total_seconds()
 
-        # It waited for the sale time (set to now + 3s) instead of refreshing instantly.
-        self.assertGreaterEqual(elapsed, 2.0)
-        # After the sale time is reached, a single refresh is performed.
+        self.assertLess(elapsed, 1.0)
+        self.assertEqual(MockTicketingHandler.refresh_hits, hits_before)
+
+        # Once the advertised sale time has passed the page is refreshed again.
+        self.driver.get(f"{self.base_url}/activity/game/26_presale_past")
+        hits_before = MockTicketingHandler.refresh_hits
+        self.assertFalse(bot.date_auto_select(self.driver.current_url))
         self.assertGreater(MockTicketingHandler.refresh_hits, hits_before)
+
+    def test_tixcraft_area_without_zone_is_left_for_manual_control(self):
+        MockTicketingHandler.refresh_hits = 0
+        self.driver.get(f"{self.base_url}/ticket/area/26_nozone")
+        hits_before = MockTicketingHandler.refresh_hits
+        self.assertFalse(bot.area_auto_select(self.driver.current_url))
+        # No silent refresh loop: the page may need manual control.
+        self.assertEqual(MockTicketingHandler.refresh_hits, hits_before)
+        self.assertTrue(self.driver.current_url.endswith("/ticket/area/26_nozone"))
+
+    def test_tixcraft_ticket_page_without_select_is_left_for_manual_control(self):
+        self.driver.get(f"{self.base_url}/ticket/ticket/26_demo/no_select")
+        self.assertFalse(bot.tixcraft_ticket_main(self.driver.current_url, False))
+        self.assertTrue(self.driver.current_url.endswith("/ticket/ticket/26_demo/no_select"))
+
+    def test_tixcraft_placeholder_options_are_not_treated_as_sold_out(self):
+        self.driver.get(f"{self.base_url}/ticket/ticket/26_demo/placeholder")
+        select = self.driver.find_element("css selector", "select")
+        self.assertFalse(bot._tixcraft_is_ticket_page_sold_out(select))
 
     def test_tixcraft_ticket_fill_agree_and_focus_verify_code(self):
         bot.auto_press_confirm_button_enabled = False
@@ -1474,6 +1533,9 @@ class SeleniumIntegrationTests(unittest.TestCase):
         self.assertEqual(bot._tixcraft_parse_area_remaining("Floor 2 seats remaining"), 2)
         self.assertIsNone(bot._tixcraft_parse_area_remaining("A1 Zone $3800"))
         self.assertIsNone(bot._tixcraft_parse_area_remaining("搖滾A區 4800 熱賣中"))
+        self.assertEqual(bot._tixcraft_parse_area_remaining("搖滾A區 剩餘：1"), 1)
+        self.assertEqual(bot._tixcraft_parse_area_remaining("搖滾A區 剩餘 ： 2 張"), 2)
+        self.assertEqual(bot._tixcraft_parse_area_remaining("搖滾A區 剩餘座位不足"), 0)
 
     def test_tixcraft_area_auto_select_skips_soldout_and_insufficient(self):
         bot.area_keyword = ""

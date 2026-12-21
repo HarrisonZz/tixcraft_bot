@@ -238,22 +238,51 @@ def _tixcraft_get_page_sale_time():
     return None
 
 
-def _tixcraft_wait_until_sale_time(sale_time):
-    ctx = get_context()
+TIXCRAFT_SALE_WAIT_LOG_INTERVAL_S = 30.0
+_tixcraft_sale_wait_log = {"sale_time": None, "next_log": 0.0}
+
+
+def _tixcraft_sale_time_pending(sale_time):
+    """True while the page advertises a sale time that is still in the future.
+
+    The wait is deliberately non-blocking: the main loop keeps running, so
+    alerts, Cloudflare checks and window changes are still handled, and the
+    page is not refreshed until the sale time has passed.
+    """
+    remaining = (sale_time - datetime.now()).total_seconds()
+    if remaining <= 0:
+        _tixcraft_sale_wait_log["sale_time"] = None
+        return False
+
     sale_str = sale_time.strftime("%Y/%m/%d %H:%M:%S")
-    print("not on sale yet: waiting until sale time %s" % sale_str)
-    next_log = 0.0
-    while True:
-        remaining = (sale_time - datetime.now()).total_seconds()
-        if remaining <= 0:
-            break
-        if ctx.is_bot_paused():
-            time.sleep(0.5)
-            continue
-        if time.time() >= next_log:
-            print("still waiting for sale time %s (%d seconds remaining)" % (sale_str, int(remaining)))
-            next_log = time.time() + 30.0
-        time.sleep(min(remaining, 1.0))
+    now = time.time()
+    if (
+        _tixcraft_sale_wait_log["sale_time"] != sale_str
+        or now >= _tixcraft_sale_wait_log["next_log"]
+    ):
+        print(
+            "not on sale yet: sale time %s (%d seconds remaining); waiting without refreshing"
+            % (sale_str, int(remaining))
+        )
+        _tixcraft_sale_wait_log["sale_time"] = sale_str
+        _tixcraft_sale_wait_log["next_log"] = now + TIXCRAFT_SALE_WAIT_LOG_INTERVAL_S
+    return True
+
+
+_tixcraft_unhandled_page = {"url": None, "what": None}
+
+
+def _tixcraft_report_unhandled_page(url, what):
+    """Say once per page that the bot found no control it knows how to drive.
+
+    The page is deliberately left untouched: it may be a seat map the user is
+    working on by hand, and an automatic refresh would throw that away.
+    """
+    if _tixcraft_unhandled_page["url"] == url and _tixcraft_unhandled_page["what"] == what:
+        return
+    _tixcraft_unhandled_page["url"] = url
+    _tixcraft_unhandled_page["what"] = what
+    print("Tixcraft: no %s on this page; leaving it for manual control (url=%s)" % (what, url))
 
 
 def date_auto_select(url):
@@ -312,12 +341,7 @@ def date_auto_select(url):
             return True
 
         sale_time = _tixcraft_get_page_sale_time()
-        if sale_time is not None and sale_time > datetime.now():
-            _tixcraft_wait_until_sale_time(sale_time)
-            try:
-                ctx.driver.refresh()
-            except Exception:
-                pass
+        if sale_time is not None and _tixcraft_sale_time_pending(sale_time):
             return False
 
         _date_diag("date page: no clickable target, refreshing (url=%s)" % url)
@@ -340,9 +364,9 @@ def _tixcraft_parse_area_remaining(text):
     if not raw:
         return None
     low = raw.lower()
-    if any(marker in low for marker in TIXCRAFT_SOLD_OUT_TEXTS):
+    if any(marker in low for marker in TIXCRAFT_SOLD_OUT_TEXTS + TIXCRAFT_INSUFFICIENT_SEAT_TEXTS):
         return 0
-    m = re.search(r'(?:剩餘?|尚餘|僅剩|餘)\s*(\d+)\s*(?:張|位|席|個)?', raw)
+    m = re.search(r'(?:剩餘?|尚餘|僅剩|餘)\s*[:：]?\s*(\d+)\s*(?:張|位|席|個)?', raw)
     if m:
         return int(m.group(1))
     m = re.search(r'\b(\d+)\s*(?:seat(?:s)?|ticket(?:s)?)\s*(?:left|remaining)\b', raw, re.IGNORECASE)
@@ -395,21 +419,26 @@ def _tixcraft_is_ticket_page_sold_out(form_select):
             pass
         try:
             options = form_select.find_elements(By.TAG_NAME, "option")
-            if len(options) > 0:
-                has_positive = False
-                for opt in options:
-                    val = (opt.get_attribute("value") or opt.text or "").strip()
-                    try:
-                        if int(val) > 0:
-                            has_positive = True
-                            break
-                    except ValueError:
-                        continue
-                if not has_positive:
-                    return True
         except Exception:
-            pass
-        return False
+            options = []
+
+        if options:
+            has_positive = False
+            saw_numeric = False
+            for opt in options:
+                val = (opt.get_attribute("value") or opt.text or "").strip()
+                try:
+                    if int(val) > 0:
+                        has_positive = True
+                        break
+                    saw_numeric = True
+                except ValueError:
+                    continue
+            if saw_numeric:
+                return not has_positive
+            # Options that are not numeric quantities (e.g. a placeholder such
+            # as 請選擇) say nothing about availability; fall back to the page
+            # text check below instead of declaring the area sold out.
 
     if is_page_loaded(get_context().driver) and _tixcraft_page_has_sold_out_text():
         return True
@@ -459,7 +488,9 @@ def area_auto_select(url):
             except Exception:
                 pass
         if el is None:
-            print("find .zone fail, do nothing.")
+            if is_page_loaded(ctx.driver):
+                _tixcraft_report_unhandled_page(url, "area list (.zone / .area-list / #select_form_auto)")
+            return False
 
         if el is not None:
             areas = []
@@ -527,18 +558,13 @@ def area_auto_select(url):
 
             if is_need_refresh:
                 sale_time = _tixcraft_get_page_sale_time()
-                if sale_time is not None and sale_time > datetime.now():
-                    _tixcraft_wait_until_sale_time(sale_time)
-                    try:
-                        ctx.driver.refresh()
-                    except Exception:
-                        pass
-                else:
-                    try:
-                        time.sleep(0.3)
-                        ctx.driver.refresh()
-                    except Exception:
-                        pass
+                if sale_time is not None and _tixcraft_sale_time_pending(sale_time):
+                    return False
+                try:
+                    time.sleep(0.3)
+                    ctx.driver.refresh()
+                except Exception:
+                    pass
     return False
 
 
@@ -858,7 +884,8 @@ def tixcraft_ticket_main(url, is_verifyCode_editing):
         return False
 
     if form_select is None:
-        print("find select fail")
+        if is_page_loaded(ctx.driver):
+            _tixcraft_report_unhandled_page(url, "ticket quantity <select>")
         return is_verifyCode_editing
 
     if is_verifyCode_editing and _tixcraft_form_needs_refill(form_select):
