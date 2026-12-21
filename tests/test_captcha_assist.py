@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 # encoding=utf-8
+import json
+import os
+import shutil
+import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -7,6 +11,69 @@ from selenium.common.exceptions import ElementClickInterceptedException, NoSuchE
 
 import captcha_assist
 import chrome_tixcraft as bot
+
+
+class CaptchaSampleLoggingTests(unittest.TestCase):
+    def setUp(self):
+        self._dir = tempfile.mkdtemp(prefix="captcha-samples-")
+        self._previous = os.environ.get(captcha_assist.CAPTCHA_SAMPLE_DIR_ENV)
+        os.environ[captcha_assist.CAPTCHA_SAMPLE_DIR_ENV] = self._dir
+        captcha_assist._flush_samples()
+
+    def tearDown(self):
+        captcha_assist._flush_samples()
+        if self._previous is None:
+            os.environ.pop(captcha_assist.CAPTCHA_SAMPLE_DIR_ENV, None)
+        else:
+            os.environ[captcha_assist.CAPTCHA_SAMPLE_DIR_ENV] = self._previous
+        shutil.rmtree(self._dir, ignore_errors=True)
+
+    def _records(self):
+        path = os.path.join(self._dir, "samples.jsonl")
+        if not os.path.exists(path):
+            return []
+        with open(path, encoding="utf-8") as log_file:
+            return [json.loads(line) for line in log_file if line.strip()]
+
+    def test_records_image_and_recognized_code(self):
+        engine = MagicMock()
+        engine.classification.return_value = "aB3d"
+
+        self.assertEqual(captcha_assist.recognize_captcha(b"image-bytes", engine=engine), "aB3d")
+        captcha_assist._flush_samples()
+
+        records = self._records()
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["raw"], "aB3d")
+        self.assertEqual(records[0]["code"], "aB3d")
+        self.assertEqual(records[0]["variant"], 0)
+        self.assertTrue(records[0]["image_saved"])
+        with open(os.path.join(self._dir, records[0]["image"]), "rb") as image_file:
+            self.assertEqual(image_file.read(), b"image-bytes")
+
+    def test_records_every_variant_when_nothing_is_readable(self):
+        engine = MagicMock()
+        engine.classification.return_value = "!!"
+        with patch.object(captcha_assist, "_preprocess_variants", return_value=[b"v0", b"v1", b"v2"]):
+            self.assertIsNone(captcha_assist.recognize_captcha(b"image-bytes", engine=engine))
+        captcha_assist._flush_samples()
+
+        records = self._records()
+        self.assertEqual([record["variant"] for record in records], [0, 1, 2])
+        self.assertEqual(len({record["image_id"] for record in records}), 1)
+        # The picture is stored once per image, not once per variant.
+        self.assertEqual(sum(1 for record in records if record["image_saved"]), 1)
+        self.assertTrue(all(record["code"] is None for record in records))
+
+    def test_logging_is_off_without_the_env_var(self):
+        os.environ.pop(captcha_assist.CAPTCHA_SAMPLE_DIR_ENV, None)
+        engine = MagicMock()
+        engine.classification.return_value = "aB3d"
+
+        self.assertEqual(captcha_assist.recognize_captcha(b"image-bytes", engine=engine), "aB3d")
+        captcha_assist._flush_samples()
+
+        self.assertEqual(self._records(), [])
 
 
 class CaptchaAssistTests(unittest.TestCase):

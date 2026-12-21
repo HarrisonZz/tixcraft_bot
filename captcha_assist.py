@@ -4,16 +4,22 @@
 
 from __future__ import annotations
 
+import atexit
 import base64
+from datetime import datetime
 from io import BytesIO
+import json
 import logging
 import os
+import queue
 import re
 import select
 import sys
 import tempfile
+import threading
 import time
 from typing import Optional
+import uuid
 
 from selenium.common.exceptions import (
     NoSuchElementException,
@@ -40,6 +46,91 @@ KHAM_CAPTCHA_IMAGE_SELECTORS = (
     'img[data-captcha-url]',
 )
 KHAM_VERIFY_CODE_SELECTOR = "#CHK"
+
+# Opt-in sample logging. Set TIXCRAFT_CAPTCHA_SAMPLE_DIR to a directory to save
+# every CAPTCHA image the OCR sees together with what it read, so recognition
+# accuracy can be measured on real images instead of guessed. Files are written
+# by a background thread so the ticket path never waits for the disk.
+CAPTCHA_SAMPLE_DIR_ENV = "TIXCRAFT_CAPTCHA_SAMPLE_DIR"
+
+_sample_lock = threading.Lock()
+_sample_queue = None
+_sample_worker = None
+
+
+def _sample_dir() -> str:
+    return (os.environ.get(CAPTCHA_SAMPLE_DIR_ENV) or "").strip()
+
+
+def _write_sample(directory, image_bytes, image_id, raw_text, code, variant_index, save_image):
+    name = "%s.png" % image_id
+    if save_image and image_bytes:
+        with open(os.path.join(directory, name), "wb") as image_file:
+            image_file.write(image_bytes)
+    record = {
+        "ts": datetime.now().isoformat(timespec="seconds"),
+        "image": name,
+        "image_id": image_id,
+        "raw": raw_text if isinstance(raw_text, str) else None,
+        "code": code,
+        "variant": variant_index,
+        "image_saved": bool(save_image and image_bytes),
+    }
+    with open(os.path.join(directory, "samples.jsonl"), "a", encoding="utf-8") as log_file:
+        log_file.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def _sample_worker_loop(sample_queue, directory):
+    while True:
+        item = sample_queue.get()
+        if item is None:
+            return
+        try:
+            _write_sample(directory, *item)
+        except Exception as exc:
+            logger.warning("Unable to write CAPTCHA sample: %s", exc)
+
+
+def _flush_samples():
+    """Drain the queue and stop the writer. Safe to call more than once."""
+    global _sample_queue, _sample_worker
+    with _sample_lock:
+        queue_ref, worker = _sample_queue, _sample_worker
+        _sample_queue = None
+        _sample_worker = None
+    if queue_ref is None or worker is None:
+        return
+    try:
+        queue_ref.put(None)
+        worker.join(timeout=5)
+    except Exception as exc:
+        logger.warning("Unable to flush CAPTCHA samples: %s", exc)
+
+
+def _record_sample(image_bytes, image_id, raw_text, code, variant_index, save_image):
+    """Queue one OCR attempt for logging. A no-op unless the env var is set."""
+    directory = _sample_dir()
+    if not directory:
+        return
+    global _sample_queue, _sample_worker
+    try:
+        with _sample_lock:
+            if _sample_worker is None:
+                os.makedirs(directory, exist_ok=True)
+                _sample_queue = queue.Queue()
+                _sample_worker = threading.Thread(
+                    target=_sample_worker_loop,
+                    args=(_sample_queue, directory),
+                    name="captcha-sample-writer",
+                    daemon=True,
+                )
+                _sample_worker.start()
+                atexit.register(_flush_samples)
+            queue_ref = _sample_queue
+        queue_ref.put((image_bytes, image_id, raw_text, code, variant_index, save_image))
+    except Exception as exc:
+        logger.warning("Unable to queue CAPTCHA sample: %s", exc)
+
 
 RETRY_DELAY_S = 0.25
 CAPTCHA_CODE_MIN_LENGTH = 4
@@ -186,13 +277,19 @@ def recognize_captcha(image_bytes: bytes, engine=None) -> Optional[str]:
         if error is not None or engine is None:
             return None
 
-    for variant in _preprocess_variants(image_bytes):
+    image_id = uuid.uuid4().hex[:12]
+    image_saved = False
+    for variant_index, variant in enumerate(_preprocess_variants(image_bytes)):
         try:
             raw_text = engine.classification(variant)
         except Exception as exc:
             logger.warning("CAPTCHA OCR classification failed: %s", exc)
             continue
         code = _normalize_code(raw_text)
+        # The image is written once per recognize call, on the first attempt
+        # that produced a record; later variants only add a log line.
+        _record_sample(image_bytes, image_id, raw_text, code, variant_index, not image_saved)
+        image_saved = True
         if code:
             return code
 
