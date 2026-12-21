@@ -476,6 +476,23 @@ class MockTicketingHandler(http.server.BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/waiting-page":
+            self._send_html(
+                "<html><head><title>請稍候</title></head><body><p>系統處理中，請稍候</p></body></html>"
+            )
+            return
+
+        if path == "/cf-challenge-zh":
+            self._send_html(
+                """
+                <html><head><title>請稍候</title></head><body>
+                  <script src="/cdn-cgi/challenge-platform/h/b/orchestrate"></script>
+                  <p>請稍候</p>
+                </body></html>
+                """
+            )
+            return
+
         # ---- KHAM (寬宏售票) mock pages ----
         if path == "/application/UTK02/UTK0201_000.aspx":
             self._send_html(
@@ -2108,6 +2125,15 @@ class SeleniumIntegrationTests(unittest.TestCase):
 
         self.driver.get(f"{self.base_url}/events/demo-concert")
         self.assertFalse(bot.is_cloudflare_challenge_page(self.driver.current_url))
+
+        # A bare 請稍候 title is also used by ordinary waiting pages and must
+        # not pause the bot on its own.
+        self.driver.get(f"{self.base_url}/waiting-page")
+        self.assertFalse(bot.is_cloudflare_challenge_page(self.driver.current_url))
+
+        # ... but it is Cloudflare when the page carries a challenge marker.
+        self.driver.get(f"{self.base_url}/cf-challenge-zh")
+        self.assertTrue(bot.is_cloudflare_challenge_page(self.driver.current_url))
 
 
 if __name__ == "__main__":

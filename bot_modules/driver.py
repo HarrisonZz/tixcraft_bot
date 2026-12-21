@@ -112,6 +112,47 @@ def toggle_bot_paused(pause_file=None):
     return set_bot_paused(not is_bot_paused(pause_file), pause_file)
 
 
+CLOUDFLARE_TITLE_MARKERS = (
+    'just a moment',
+    'attention required! | cloudflare',
+    'checking your browser',
+)
+
+# A bare 請稍候 title is also used by ordinary waiting / queue pages, so it
+# only counts as Cloudflare when the page really carries a Cloudflare marker.
+CLOUDFLARE_AMBIGUOUS_TITLE_MARKERS = ('請稍候',)
+CLOUDFLARE_HTML_MARKERS = ('cdn-cgi/challenge-platform', 'challenges.cloudflare.com')
+CLOUDFLARE_SELECTORS = (
+    '#challenge-form',
+    '#challenge-running',
+    '#cf-challenge-running',
+    '.cf-turnstile',
+    'iframe[src*="challenges.cloudflare.com"]',
+)
+
+
+def _cloudflare_elements_visible(drv):
+    for selector in CLOUDFLARE_SELECTORS:
+        try:
+            elements = drv.find_elements(By.CSS_SELECTOR, selector)
+            for el in elements:
+                if el.is_displayed():
+                    return True
+        except Exception:
+            pass
+    return False
+
+
+def _cloudflare_html_marker_present(drv):
+    try:
+        html = drv.execute_script(
+            "return document.documentElement ? document.documentElement.innerHTML : '';"
+        ) or ''
+    except Exception:
+        return False
+    return any(marker in html for marker in CLOUDFLARE_HTML_MARKERS)
+
+
 def is_cloudflare_challenge_page(url=None):
     ctx = get_context()
     if url and '/cdn-cgi/challenge-platform' in url:
@@ -120,34 +161,20 @@ def is_cloudflare_challenge_page(url=None):
     if ctx.driver is None:
         return False
 
+    title = ''
     try:
         title = (ctx.driver.title or '').strip().lower()
-        cf_titles = (
-            'just a moment',
-            'attention required! | cloudflare',
-            'checking your browser',
-            '請稍候',
-        )
-        if any(marker in title for marker in cf_titles):
-            return True
     except Exception:
         pass
 
-    cf_selectors = (
-        '#challenge-form',
-        '#challenge-running',
-        '#cf-challenge-running',
-        '.cf-turnstile',
-        'iframe[src*="challenges.cloudflare.com"]',
-    )
-    for selector in cf_selectors:
-        try:
-            elements = ctx.driver.find_elements(By.CSS_SELECTOR, selector)
-            for el in elements:
-                if el.is_displayed():
-                    return True
-        except Exception:
-            pass
+    if any(marker in title for marker in CLOUDFLARE_TITLE_MARKERS):
+        return True
+
+    if _cloudflare_elements_visible(ctx.driver):
+        return True
+
+    if any(marker in title for marker in CLOUDFLARE_AMBIGUOUS_TITLE_MARKERS):
+        return _cloudflare_html_marker_present(ctx.driver)
 
     return False
 
