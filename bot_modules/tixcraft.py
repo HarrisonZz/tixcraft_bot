@@ -817,12 +817,18 @@ def tixcraft_press_confirm_button():
 # never turn into an endless submit loop.
 TIXCRAFT_MAX_AUTO_CONFIRM_PER_URL = 5
 
+# Refilling a form that keeps resetting would re-open the CAPTCHA prompt on
+# every loop, so refills are capped per page as well.
+TIXCRAFT_MAX_FORM_REFILL_PER_URL = 5
+
 _tixcraft_confirm_state = {
     "url": None,
     "code": None,
     "count": 0,
     "warned": False,
     "cap_warned": False,
+    "refill_count": 0,
+    "refill_warned": False,
 }
 
 
@@ -834,6 +840,8 @@ def _tixcraft_reset_confirm_state(url):
         state["count"] = 0
         state["warned"] = False
         state["cap_warned"] = False
+        state["refill_count"] = 0
+        state["refill_warned"] = False
 
 
 def _tixcraft_verify_code_value():
@@ -861,7 +869,9 @@ def _tixcraft_form_needs_refill(form_select):
     except Exception as exc:
         print("query selected option fail")
         print(exc)
-        return True
+        # Unknown state: do not force a refill, which would re-open the
+        # CAPTCHA prompt on every loop.
+        return False
 
     try:
         agree = ctx.driver.find_element(By.ID, 'TicketForm_agree')
@@ -935,11 +945,22 @@ def tixcraft_ticket_main(url, is_verifyCode_editing):
         return is_verifyCode_editing
 
     if is_verifyCode_editing and _tixcraft_form_needs_refill(form_select):
+        state = _tixcraft_confirm_state
+        if state["refill_count"] >= TIXCRAFT_MAX_FORM_REFILL_PER_URL:
+            if not state["refill_warned"]:
+                print(
+                    "Tixcraft: the ticket form keeps resetting; waiting for manual action (url=%s)"
+                    % url
+                )
+                state["refill_warned"] = True
+            return is_verifyCode_editing
+
         # The page came back after a rejected submit; fill it again and allow
         # the new verification code to be submitted.
+        state["refill_count"] += 1
         print("Tixcraft: ticket form was reset, refilling quantity and agreement")
         is_verifyCode_editing = False
-        _tixcraft_confirm_state["code"] = None
+        state["code"] = None
 
     if not is_verifyCode_editing:
         ctx.ticket_number_auto_fill(url, form_select)

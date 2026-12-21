@@ -1503,7 +1503,15 @@ class SeleniumIntegrationTests(unittest.TestCase):
 
     def _reset_tixcraft_confirm_state(self):
         bot._tixcraft_confirm_state.update(
-            {"url": None, "code": None, "count": 0, "warned": False, "cap_warned": False}
+            {
+                "url": None,
+                "code": None,
+                "count": 0,
+                "warned": False,
+                "cap_warned": False,
+                "refill_count": 0,
+                "refill_warned": False,
+            }
         )
 
     def _fill_verify_code(self, code):
@@ -1585,6 +1593,26 @@ class SeleniumIntegrationTests(unittest.TestCase):
         self._fill_verify_code("CD34")
         bot.tixcraft_ticket_main(self.driver.current_url, editing)
         self.assertEqual(self._confirmed_count(), "2")
+
+    def test_tixcraft_ticket_main_stops_refilling_after_cap(self):
+        self._reset_tixcraft_confirm_state()
+        bot.auto_press_confirm_button_enabled = False
+        bot.ticket_number = "2"
+        self.driver.get(f"{self.base_url}/ticket/ticket/26_demo/a1")
+        editing = bot.tixcraft_ticket_main(self.driver.current_url, False)
+        self.assertTrue(editing)
+
+        # The page keeps resetting the quantity; refills must stop so the
+        # CAPTCHA prompt is not re-opened on every loop.
+        for _ in range(bot.TIXCRAFT_MAX_FORM_REFILL_PER_URL + 3):
+            self.driver.execute_script(
+                'document.getElementById("TicketForm_ticketPrice_01").value = "0";'
+            )
+            editing = bot.tixcraft_ticket_main(self.driver.current_url, editing)
+        self.assertEqual(
+            bot._tixcraft_confirm_state["refill_count"],
+            bot.TIXCRAFT_MAX_FORM_REFILL_PER_URL,
+        )
 
     def test_tixcraft_ticket_main_stops_auto_confirm_after_cap(self):
         self._reset_tixcraft_confirm_state()

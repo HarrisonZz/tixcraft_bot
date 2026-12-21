@@ -152,6 +152,7 @@ from bot_modules.tixcraft import (
     _tixcraft_parse_area_remaining,
     _tixcraft_parse_sale_datetime,
     TIXCRAFT_MAX_AUTO_CONFIRM_PER_URL,
+    TIXCRAFT_MAX_FORM_REFILL_PER_URL,
     _tixcraft_confirm_state,
     _tixcraft_form_needs_refill,
     _tixcraft_maybe_press_confirm,
