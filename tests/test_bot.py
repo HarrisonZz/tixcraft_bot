@@ -212,6 +212,34 @@ class MockTicketingHandler(http.server.BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/ticket/area/26_stuck_click":
+            self._send_html(
+                """
+                <html><body>
+                  <div class="zone">
+                    <ul class="area-list">
+                      <li><a id="area_stuck" onclick="if (!event.isTrusted) { window.location='/ticket/ticket/26_demo/a1'; }">A1 Zone $3800 剩餘 5</a></li>
+                    </ul>
+                  </div>
+                </body></html>
+                """
+            )
+            return
+
+        if path == "/ticket/area/26_dead_click":
+            self._send_html(
+                """
+                <html><body>
+                  <div class="zone">
+                    <ul class="area-list">
+                      <li><a id="area_dead" onclick="var n=parseInt(document.body.getAttribute('data-clicks')||'0',10)+1; document.body.setAttribute('data-clicks', String(n));">A1 Zone $3800 剩餘 5</a></li>
+                    </ul>
+                  </div>
+                </body></html>
+                """
+            )
+            return
+
         if path == "/ticket/area/26_variants":
             self._send_html(
                 """
@@ -1669,6 +1697,46 @@ class SeleniumIntegrationTests(unittest.TestCase):
         self.assertTrue(bot.area_auto_select(self.driver.current_url))
         self.assertTrue(self.driver.current_url.endswith("/ticket/ticket/26_demo/one"))
         bot.ticket_number = "2"
+
+    def test_tixcraft_area_click_escalates_to_script_click(self):
+        # A plain click can be accepted without moving the page. The bot has to
+        # notice that and retry with a script click instead of looping forever.
+        bot.area_keyword = ""
+        bot.ticket_number = "2"
+        bot.area_auto_select_mode = bot.CONST_FROM_TOP_TO_BOTTOM
+        self.driver.get(f"{self.base_url}/ticket/area/26_stuck_click")
+        self.assertTrue(bot.area_auto_select(self.driver.current_url))
+        self.assertTrue(self.driver.current_url.endswith("/ticket/ticket/26_demo/a1"))
+
+    def test_tixcraft_area_click_stops_after_repeated_failures(self):
+        # When no click moves the page the bot must stop clicking and leave the
+        # page for manual control instead of hammering it.
+        bot.area_keyword = ""
+        bot.ticket_number = "2"
+        bot.area_auto_select_mode = bot.CONST_FROM_TOP_TO_BOTTOM
+        self.driver.get(f"{self.base_url}/ticket/area/26_dead_click")
+        url = self.driver.current_url
+
+        for _ in range(bot.TIXCRAFT_MAX_AREA_CLICK_FAILURES_PER_URL):
+            self.assertFalse(bot.area_auto_select(url))
+
+        clicks_after_cap = int(
+            self.driver.execute_script(
+                "return parseInt(document.body.getAttribute('data-clicks') || '0', 10);"
+            )
+        )
+        self.assertGreater(clicks_after_cap, 0)
+
+        # Further calls must not click again.
+        self.assertFalse(bot.area_auto_select(url))
+        self.assertEqual(
+            clicks_after_cap,
+            int(
+                self.driver.execute_script(
+                    "return parseInt(document.body.getAttribute('data-clicks') || '0', 10);"
+                )
+            ),
+        )
 
     def test_tixcraft_ticket_main_zero_select_goes_back_without_captcha(self):
         bot.ticket_number = "2"

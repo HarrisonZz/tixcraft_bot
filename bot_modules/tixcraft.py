@@ -526,6 +526,70 @@ def tixcraft_select_seat_mode(url):
     return False
 
 
+# A plain click on a tixcraft area link can silently do nothing: no exception
+# is raised and the page keeps the same URL, which used to turn into an endless
+# loop of clicking the same area. Every click is therefore verified, a click
+# that did not move the page is retried with a script click, and repeated
+# failures stop the bot instead of hammering the page.
+TIXCRAFT_AREA_CLICK_VERIFY_TIMEOUT_S = 2.0
+TIXCRAFT_AREA_CLICK_VERIFY_INTERVAL_S = 0.15
+TIXCRAFT_MAX_AREA_CLICK_FAILURES_PER_URL = 2
+
+_tixcraft_area_click_state = {
+    "url": None,
+    "failures": 0,
+    "warned": False,
+}
+
+
+def _tixcraft_area_page_moved(url):
+    """True once the browser has left the area page after an area click."""
+    ctx = get_context()
+    deadline = time.time() + TIXCRAFT_AREA_CLICK_VERIFY_TIMEOUT_S
+    while True:
+        try:
+            current = ctx.driver.current_url or ""
+        except Exception:
+            return False
+        if current and current != url and '/ticket/area/' not in current:
+            return True
+        if time.time() >= deadline:
+            return False
+        time.sleep(TIXCRAFT_AREA_CLICK_VERIFY_INTERVAL_S)
+
+
+def _tixcraft_click_area_link(el, url):
+    """Click an area link and report whether the page actually moved on."""
+    ctx = get_context()
+    try:
+        el.click()
+    except Exception:
+        print("click area a link fail, start to retry...")
+        time.sleep(0.2)
+        try:
+            ctx.driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", el)
+            el.click()
+        except Exception:
+            try:
+                ctx.driver.execute_script("arguments[0].click();", el)
+            except Exception as exc3:
+                print("click area a link fail, after retry still fail.")
+                print(exc3)
+                return False
+
+    if _tixcraft_area_page_moved(url):
+        return True
+
+    # The click was accepted but the page did not move on.
+    print("Tixcraft: the area click did not move the page; retrying with a script click (url=%s)" % url)
+    try:
+        ctx.driver.execute_script("arguments[0].click();", el)
+    except Exception as exc:
+        print("script click on area link fail:", exc)
+        return False
+    return _tixcraft_area_page_moved(url)
+
+
 # PS: auto refresh condition 1: no keyword + no hyperlink.
 # PS: auto refresh condition 2: with keyword + no matching hyperlink.
 def area_auto_select(url):
@@ -590,24 +654,33 @@ def area_auto_select(url):
                 area_target = areas[target_row_index]
 
             if area_target is not None:
+                state = _tixcraft_area_click_state
+                if state["url"] != url:
+                    state["url"] = url
+                    state["failures"] = 0
+                    state["warned"] = False
+
+                if state["failures"] >= TIXCRAFT_MAX_AREA_CLICK_FAILURES_PER_URL:
+                    if not state["warned"]:
+                        print(
+                            "Tixcraft: clicking an area did not move the page %d times; "
+                            "leaving it for manual control (url=%s)"
+                            % (state["failures"], url)
+                        )
+                        state["warned"] = True
+                    return False
+
                 try:
                     print("area text", area_target.text)
-                    area_target.click()
-                    return True
                 except Exception:
-                    print("click area a link fail, start to retry...")
-                    time.sleep(0.2)
-                    try:
-                        ctx.driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", area_target)
-                        area_target.click()
-                        return True
-                    except Exception:
-                        try:
-                            ctx.driver.execute_script("arguments[0].click();", area_target)
-                            return True
-                        except Exception as exc3:
-                            print("click area a link fail, after retry still fail.")
-                            print(exc3)
+                    print("get area text fail")
+
+                if _tixcraft_click_area_link(area_target, url):
+                    state["failures"] = 0
+                    return True
+
+                state["failures"] += 1
+                return False
 
             if is_need_refresh:
                 sale_time = _tixcraft_get_page_sale_time()
