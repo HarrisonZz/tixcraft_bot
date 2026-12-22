@@ -159,7 +159,9 @@ from bot_modules.tixcraft import (
     _tixcraft_form_needs_refill,
     _tixcraft_maybe_press_confirm,
     _tixcraft_target_ticket_count,
+    _tixcraft_configured_sale_time,
     _tixcraft_sale_time_pending,
+    _tixcraft_sale_wait_pending,
     _tixcraft_seat_mode_clicked,
     _tixcraft_verify_code_value,
     area_auto_select,
@@ -216,6 +218,7 @@ captcha_prompt_timeout_s = 60
 captcha_max_retries = 3
 auto_press_confirm_button_enabled = False
 tixcraft_auto_press_computer_seat = True
+tixcraft_sale_time = ""
 
 kktix_area_auto_select_mode = CONST_SELECT_ORDER_DEFAULT
 kktix_area_keyword = ""
@@ -261,6 +264,7 @@ _CONFIG_KEYS = (
     "captcha_max_retries",
     "auto_press_confirm_button_enabled",
     "tixcraft_auto_press_computer_seat",
+    "tixcraft_sale_time",
     "kktix_area_auto_select_mode",
     "kktix_area_keyword",
     "kktix_area_exclude_keyword",

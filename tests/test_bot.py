@@ -103,6 +103,13 @@ class MockTicketingHandler(http.server.BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/activity/game/26_no_sale_label":
+            MockTicketingHandler.refresh_hits += 1
+            self._send_html(
+                "<html><body><div id='gameList'><p>目前無場次資訊</p></div></body></html>"
+            )
+            return
+
         if path == "/ticket/area/26_nozone":
             MockTicketingHandler.refresh_hits += 1
             self._send_html("<html><body><p>請選擇選位方式</p></body></html>")
@@ -1424,6 +1431,9 @@ class SeleniumIntegrationTests(unittest.TestCase):
         cls.thread.start()
 
         bot.load_config()
+        # These pages are not tied to the operator's real event, so a sale_time
+        # left in settings.json must not suppress the refreshes they expect.
+        bot.tixcraft_sale_time = ""
         cls.driver = bot.create_driver(browser_name="chrome", headless=True, debug_address="")
         bot.driver = cls.driver
 
@@ -1507,6 +1517,54 @@ class SeleniumIntegrationTests(unittest.TestCase):
         hits_before = MockTicketingHandler.refresh_hits
         self.assertFalse(bot.date_auto_select(self.driver.current_url))
         self.assertGreater(MockTicketingHandler.refresh_hits, hits_before)
+
+    def test_tixcraft_configured_sale_time(self):
+        original = bot.tixcraft_sale_time
+        try:
+            bot.tixcraft_sale_time = ""
+            self.assertIsNone(bot._tixcraft_configured_sale_time())
+            bot.tixcraft_sale_time = "2026/12/26 12:00"
+            self.assertEqual(
+                bot._tixcraft_configured_sale_time(),
+                bot.datetime(2026, 12, 26, 12, 0, 0),
+            )
+            bot.tixcraft_sale_time = "not a time"
+            self.assertIsNone(bot._tixcraft_configured_sale_time())
+        finally:
+            bot.tixcraft_sale_time = original
+
+    def test_tixcraft_configured_sale_time_stops_refreshing(self):
+        # A session page without any sale-time label falls back to
+        # tixcraft.sale_time from settings.json.
+        bot.date_keyword = ""
+        bot.date_auto_select_mode = bot.CONST_FROM_TOP_TO_BOTTOM
+        original = bot.tixcraft_sale_time
+        try:
+            MockTicketingHandler.refresh_hits = 0
+            self.driver.get(f"{self.base_url}/activity/game/26_no_sale_label")
+
+            bot.tixcraft_sale_time = (
+                datetime.datetime.now() + datetime.timedelta(hours=1)
+            ).strftime("%Y/%m/%d %H:%M")
+            hits_before = MockTicketingHandler.refresh_hits
+            self.assertFalse(bot.date_auto_select(self.driver.current_url))
+            self.assertEqual(MockTicketingHandler.refresh_hits, hits_before)
+
+            # An empty setting keeps the previous refreshing behaviour.
+            bot.tixcraft_sale_time = ""
+            hits_before = MockTicketingHandler.refresh_hits
+            self.assertFalse(bot.date_auto_select(self.driver.current_url))
+            self.assertGreater(MockTicketingHandler.refresh_hits, hits_before)
+
+            # A sale time that already passed also refreshes.
+            bot.tixcraft_sale_time = (
+                datetime.datetime.now() - datetime.timedelta(hours=1)
+            ).strftime("%Y/%m/%d %H:%M")
+            hits_before = MockTicketingHandler.refresh_hits
+            self.assertFalse(bot.date_auto_select(self.driver.current_url))
+            self.assertGreater(MockTicketingHandler.refresh_hits, hits_before)
+        finally:
+            bot.tixcraft_sale_time = original
 
     def test_tixcraft_area_without_zone_is_left_for_manual_control(self):
         MockTicketingHandler.refresh_hits = 0

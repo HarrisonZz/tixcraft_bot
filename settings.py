@@ -79,6 +79,7 @@ def get_default_config():
             "auto_press_computer_seat": True,
             "captcha_prompt_timeout_s": 60,
             "captcha_max_retries": 3,
+            "sale_time": "",
         },
         "kktix": {
             "auto_press_next_step_button": True,

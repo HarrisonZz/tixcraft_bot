@@ -104,6 +104,7 @@ def parse_config(filepath, app_root, current_values):
     values["captcha_max_retries"] = 3
     values["auto_press_confirm_button_enabled"] = False
     values["tixcraft_auto_press_computer_seat"] = True
+    values["tixcraft_sale_time"] = ""
     if 'tixcraft' in config_dict:
         tc_cfg = config_dict["tixcraft"]
         (
@@ -123,6 +124,7 @@ def parse_config(filepath, app_root, current_values):
         values["tixcraft_auto_press_computer_seat"] = bool(tc_cfg.get("auto_press_computer_seat", True))
         values["captcha_prompt_timeout_s"] = _parse_positive_int(tc_cfg.get("captcha_prompt_timeout_s", 60), 60)
         values["captcha_max_retries"] = _parse_positive_int(tc_cfg.get("captcha_max_retries", 3), 3)
+        values["tixcraft_sale_time"] = str(tc_cfg.get("sale_time", "") or "").strip()
 
     # for ["kham"] (寬宏售票)
     values["kham_date_keyword"] = ""
@@ -176,6 +178,7 @@ def print_config_summary(values):
     print("area_auto_select_enable", values["area_auto_select_enable"])
     print("area_auto_select_mode", values["area_auto_select_mode"])
     print("area_keyword", values["area_keyword"])
+    print("tixcraft_sale_time", values["tixcraft_sale_time"])
 
     print("==[kham]==")
     print("kham_date_auto_select_enable", values["kham_date_auto_select_enable"])

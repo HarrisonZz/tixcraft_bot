@@ -24,7 +24,8 @@
     "auto_press_confirm_button": false,
     "captcha_prompt_timeout_s": 60,
     "captcha_max_retries": 3,
-    "auto_press_computer_seat": true
+    "auto_press_computer_seat": true,
+    "sale_time": "2026/12/26 12:00"
   },
   "kktix": {
     "auto_press_next_step_button": true,

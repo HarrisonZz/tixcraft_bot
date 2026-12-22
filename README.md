@@ -126,6 +126,7 @@ Zip and share the generated `dist/tixcraft_bot/` directory; users can launch `se
 - Pages the bot cannot drive (no area list on an area page, no quantity `<select>` on a ticket page) are reported once and left untouched instead of being refreshed in a loop, because they may be a seat map you are working on by hand.
 - An unrecognised browser alert is left open and reported (at most every 30 seconds) instead of being silently ignored, so the bot no longer stalls without saying why.
 - While a page advertises a future sale time the bot waits without refreshing and without blocking the main loop, so alerts, Cloudflare checks and window changes are still handled.
+- `tixcraft.sale_time` (default: `""`) is an optional fallback sale time, for example `"2026/12/26 12:00"`. Pages that advertise no sale time at all (a session page that only says there are no sessions yet) would otherwise be refreshed every fraction of a second; with this set the bot waits without refreshing until that time has passed. A sale time read from the page always wins. The setting applies to every tixcraft page, so clear it when running the bot for another event whose sale starts earlier.
 - A page whose title only says 請稍候 is no longer treated as a Cloudflare challenge unless it really carries a Cloudflare marker, so ordinary waiting pages do not pause the bot.
 - CAPTCHA assist settings:
   - `captcha_assist`: opt in to the manual prompt (default: `false`).

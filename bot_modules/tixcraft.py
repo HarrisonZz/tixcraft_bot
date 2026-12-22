@@ -269,6 +269,30 @@ def _tixcraft_sale_time_pending(sale_time):
     return True
 
 
+def _tixcraft_configured_sale_time():
+    """Sale time configured in settings.json (tixcraft.sale_time), if any.
+
+    Some pages do not advertise a sale time at all (a session page that only
+    says there are no sessions yet), so without this fallback the bot would
+    keep refreshing them. A sale time read from the page always wins.
+    """
+    ctx = get_context()
+    raw = getattr(ctx, "tixcraft_sale_time", "")
+    if not raw:
+        return None
+    return _tixcraft_parse_sale_datetime(str(raw))
+
+
+def _tixcraft_sale_wait_pending():
+    """True while neither the page nor settings.json says the sale has started."""
+    sale_time = _tixcraft_get_page_sale_time()
+    if sale_time is None:
+        sale_time = _tixcraft_configured_sale_time()
+    if sale_time is None:
+        return False
+    return _tixcraft_sale_time_pending(sale_time)
+
+
 _tixcraft_unhandled_page = {"url": None, "what": None}
 
 
@@ -340,8 +364,7 @@ def date_auto_select(url):
         if clicked:
             return True
 
-        sale_time = _tixcraft_get_page_sale_time()
-        if sale_time is not None and _tixcraft_sale_time_pending(sale_time):
+        if _tixcraft_sale_wait_pending():
             return False
 
         _date_diag("date page: no clickable target, refreshing (url=%s)" % url)
@@ -683,8 +706,7 @@ def area_auto_select(url):
                 return False
 
             if is_need_refresh:
-                sale_time = _tixcraft_get_page_sale_time()
-                if sale_time is not None and _tixcraft_sale_time_pending(sale_time):
+                if _tixcraft_sale_wait_pending():
                     return False
                 try:
                     time.sleep(0.3)
