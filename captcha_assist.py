@@ -189,7 +189,17 @@ _ocr_engine_error = None
 
 
 def _get_ocr_engine():
-    """Return a lazily-created ddddocr engine together with any init error."""
+    """Return a lazily-created ddddocr engine together with any init error.
+
+    The default ddddocr model is its old one; ``beta=True`` selects the newer
+    model instead. On 120 tixCraft-style CAPTCHAs the beta model read as many
+    images correctly as the default one (100) while filling in 12 wrong codes
+    instead of 16, refusing four more images outright.
+
+    Construction tries the beta model first and falls back to the default
+    model, then to a bare constructor: an unexpected ddddocr release should
+    cost accuracy, not all automatic recognition.
+    """
     global _ocr_engine, _ocr_engine_error
     if _ocr_engine is None and _ocr_engine_error is None:
         try:
@@ -202,14 +212,22 @@ def _get_ocr_engine():
             )
             return _ocr_engine, _ocr_engine_error
 
-        try:
-            _ocr_engine = ddddocr.DdddOcr(show_ad=False)
-        except TypeError:
-            # Older ddddocr releases do not accept ``show_ad``.
-            _ocr_engine = ddddocr.DdddOcr()
-        except Exception as exc:
-            _ocr_engine_error = exc
-            logger.warning("Unable to initialize ddddocr: %s", exc)
+        last_error = None
+        for arguments in ({"beta": True, "show_ad": False}, {"show_ad": False}, {}):
+            try:
+                _ocr_engine = ddddocr.DdddOcr(**arguments)
+                break
+            except Exception as exc:
+                # A release that rejects ``beta`` or ``show_ad`` raises
+                # TypeError; anything else means that model could not load.
+                last_error = exc
+                logger.warning(
+                    "Unable to initialize ddddocr with %s: %s",
+                    arguments or "no arguments",
+                    exc,
+                )
+        if _ocr_engine is None:
+            _ocr_engine_error = last_error
 
     return _ocr_engine, _ocr_engine_error
 
