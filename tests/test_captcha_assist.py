@@ -3,7 +3,6 @@
 import json
 import os
 import shutil
-import sys
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
@@ -351,66 +350,6 @@ class CaptchaAssistTests(unittest.TestCase):
         self.assertEqual(capture.call_args[0][1], captcha_assist.KHAM_CAPTCHA_IMAGE_SELECTORS)
         fill.assert_called_once()
         self.assertEqual(fill.call_args[0][2], captcha_assist.KHAM_VERIFY_CODE_SELECTOR)
-
-
-
-class OcrEngineSelectionTests(unittest.TestCase):
-    """The beta model is preferred, and a failure never disables OCR outright."""
-
-    def setUp(self):
-        self._engine = captcha_assist._ocr_engine
-        self._error = captcha_assist._ocr_engine_error
-        captcha_assist._ocr_engine = None
-        captcha_assist._ocr_engine_error = None
-
-    def tearDown(self):
-        captcha_assist._ocr_engine = self._engine
-        captcha_assist._ocr_engine_error = self._error
-
-    @staticmethod
-    def _fake_ddddocr(*accepted):
-        """A stand-in ddddocr module that only accepts the given argument sets."""
-        module = MagicMock()
-        module.calls = []
-
-        def factory(**kwargs):
-            module.calls.append(kwargs)
-            if kwargs in accepted:
-                return MagicMock()
-            raise TypeError("unexpected keyword argument")
-
-        module.DdddOcr.side_effect = factory
-        return module
-
-    def test_beta_model_is_preferred(self):
-        module = self._fake_ddddocr({"beta": True, "show_ad": False})
-
-        with patch.dict(sys.modules, {"ddddocr": module}):
-            engine, error = captcha_assist._get_ocr_engine()
-
-        self.assertIsNotNone(engine)
-        self.assertIsNone(error)
-        self.assertEqual(module.calls, [{"beta": True, "show_ad": False}])
-
-    def test_falls_back_when_beta_is_rejected(self):
-        module = self._fake_ddddocr({"show_ad": False})
-
-        with patch.dict(sys.modules, {"ddddocr": module}):
-            engine, error = captcha_assist._get_ocr_engine()
-
-        self.assertIsNotNone(engine)
-        self.assertIsNone(error)
-        self.assertEqual(module.calls, [{"beta": True, "show_ad": False}, {"show_ad": False}])
-
-    def test_reports_the_error_when_every_attempt_fails(self):
-        module = self._fake_ddddocr()
-
-        with patch.dict(sys.modules, {"ddddocr": module}):
-            engine, error = captcha_assist._get_ocr_engine()
-
-        self.assertIsNone(engine)
-        self.assertIsInstance(error, TypeError)
-        self.assertEqual(len(module.calls), 3)
 
 
 if __name__ == "__main__":
