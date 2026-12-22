@@ -257,17 +257,22 @@ class CaptchaAssistTests(unittest.TestCase):
 
         self.assertEqual(captcha_assist.recognize_captcha(b"image", engine=engine), "aB12")
 
-    def test_preprocess_yields_raw_and_contrast_only(self):
+    def test_preprocess_yields_contrast_then_raw(self):
         from io import BytesIO
 
         from PIL import Image
 
         buffer = BytesIO()
-        Image.new("RGB", (120, 100), (255, 255, 255)).save(buffer, format="PNG")
+        Image.new("RGB", (120, 100), (30, 90, 200)).save(buffer, format="PNG")
+        raw = buffer.getvalue()
 
-        variants = list(captcha_assist._preprocess_variants(buffer.getvalue()))
+        variants = list(captcha_assist._preprocess_variants(raw))
 
+        # The grayscale version is the better reader and the chain stops at the
+        # first valid code, so it has to come first.
         self.assertEqual(len(variants), 2)
+        self.assertNotEqual(variants[0], raw)
+        self.assertEqual(variants[1], raw)
 
     def test_recognize_captcha_tries_variants_until_valid(self):
         engine = MagicMock()

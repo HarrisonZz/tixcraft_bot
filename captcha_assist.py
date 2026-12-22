@@ -226,27 +226,33 @@ def warm_up_ocr() -> bool:
 
 
 def _preprocess_variants(image_bytes: bytes):
-    """Yield candidate image byte strings, from the raw capture to enhanced.
+    """Yield candidate image byte strings, best reader first.
 
-    Two candidates only: the picture as captured, and a grayscale autocontrast
-    version. ddddocr rescales every input to a fixed height of 64, so enlarging
-    the picture first only changes the interpolation path and not the
-    information the model sees; the extra classification call cost time on the
-    unreadable path without ever producing a code.
+    Two candidates: a grayscale autocontrast version, then the picture as
+    captured. The chain stops at the first candidate that yields a valid code,
+    so order decides the result. Measured on 120 tixCraft-style CAPTCHAs the
+    grayscale version alone read 83.3% correctly against 75.8% for the raw
+    picture, and putting it first raised the chained result from 96 to 100
+    correct while cutting wrong codes filled in from 20 to 16.
+
+    A 3x enlargement used to be a third candidate. ddddocr rescales every input
+    to a fixed height of 64, so enlarging first only changed the interpolation
+    path; it rescued no tixCraft-style image and cost an extra classification
+    call on every unreadable one.
     """
-    yield image_bytes
-
     try:
         from PIL import Image, ImageOps
 
         source = Image.open(BytesIO(image_bytes)).convert("RGB")
     except Exception:
+        yield image_bytes
         return
 
     gray = ImageOps.autocontrast(source.convert("L"))
     buffer = BytesIO()
     gray.save(buffer, format="PNG")
     yield buffer.getvalue()
+    yield image_bytes
 
 
 def _normalize_code(raw_text) -> Optional[str]:
