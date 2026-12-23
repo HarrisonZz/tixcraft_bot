@@ -9,6 +9,7 @@ from selenium.webdriver.common.by import By
 
 from bot_modules.common import (
     CONST_FROM_TOP_TO_BOTTOM,
+    CONST_SALE_WAIT_REFRESH_DEFAULT_TIERS,
     _select_target_index,
     click_matching_control,
     is_page_loaded,
@@ -239,33 +240,47 @@ def _tixcraft_get_page_sale_time():
 
 
 TIXCRAFT_SALE_WAIT_LOG_INTERVAL_S = 30.0
-_tixcraft_sale_wait_log = {"sale_time": None, "next_log": 0.0}
+_tixcraft_sale_wait_log = {"sale_time": None, "interval": None, "next_log": 0.0}
+
+TIXCRAFT_SALE_REFRESH_DEFAULT_TIERS = CONST_SALE_WAIT_REFRESH_DEFAULT_TIERS
+
+_tixcraft_sale_refresh_schedule = {"key": None, "next_refresh_at": 0.0}
 
 
-def _tixcraft_sale_time_pending(sale_time):
-    """True while the page advertises a sale time that is still in the future.
+def _tixcraft_sale_refresh_interval(remaining, tiers):
+    """Minimum seconds between refreshes while remaining seconds are left.
 
-    The wait is deliberately non-blocking: the main loop keeps running, so
-    alerts, Cloudflare checks and window changes are still handled, and the
-    page is not refreshed until the sale time has passed.
+    Pure helper. The tightest tier whose before_s still covers the remaining
+    time wins; 0.0 means the page must not be refreshed, and so does a sale
+    that is further away than every tier. Unusable tiers are ignored.
     """
-    remaining = (sale_time - datetime.now()).total_seconds()
-    if remaining <= 0:
-        _tixcraft_sale_wait_log["sale_time"] = None
-        return False
+    if remaining is None:
+        return 0.0
+    best = None
+    for tier in tiers or ():
+        try:
+            before_s = float(tier["before_s"])
+            interval_s = max(float(tier["interval_s"]), 0.0)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if remaining <= before_s and (best is None or before_s < best[0]):
+            best = (before_s, interval_s)
+    return 0.0 if best is None else best[1]
 
-    sale_str = sale_time.strftime("%Y/%m/%d %H:%M:%S")
-    now = time.time()
-    if (
-        _tixcraft_sale_wait_log["sale_time"] != sale_str
-        or now >= _tixcraft_sale_wait_log["next_log"]
-    ):
-        print(
-            "not on sale yet: sale time %s (%d seconds remaining); waiting without refreshing"
-            % (sale_str, int(remaining))
-        )
-        _tixcraft_sale_wait_log["sale_time"] = sale_str
-        _tixcraft_sale_wait_log["next_log"] = now + TIXCRAFT_SALE_WAIT_LOG_INTERVAL_S
+
+def _tixcraft_sale_refresh_due(schedule, key, now, interval):
+    """Pure scheduler: say whether a refresh is due and update the schedule.
+
+    A new key (the sale time or the tier changed) makes the next refresh due
+    immediately, so moving to a faster tier never waits for the old, slower
+    schedule.
+    """
+    if schedule["key"] != key:
+        schedule["key"] = key
+        schedule["next_refresh_at"] = now
+    if now < schedule["next_refresh_at"]:
+        return False
+    schedule["next_refresh_at"] = now + interval
     return True
 
 
@@ -283,14 +298,73 @@ def _tixcraft_configured_sale_time():
     return _tixcraft_parse_sale_datetime(str(raw))
 
 
-def _tixcraft_sale_wait_pending():
-    """True while neither the page nor settings.json says the sale has started."""
+def _tixcraft_sale_wait_state():
+    """(sale_time, remaining_seconds) while a future sale time is known.
+
+    A sale time read from the page wins over tixcraft.sale_time. Returns None
+    when no sale time is known or the sale has already started.
+    """
     sale_time = _tixcraft_get_page_sale_time()
     if sale_time is None:
         sale_time = _tixcraft_configured_sale_time()
     if sale_time is None:
+        return None
+    remaining = (sale_time - datetime.now()).total_seconds()
+    if remaining <= 0:
+        return None
+    return sale_time, remaining
+
+
+def _tixcraft_log_sale_wait(sale_time, remaining, interval):
+    sale_str = sale_time.strftime("%Y/%m/%d %H:%M:%S")
+    now = time.time()
+    log = _tixcraft_sale_wait_log
+    if (
+        log["sale_time"] != sale_str
+        or log["interval"] != interval
+        or now >= log["next_log"]
+    ):
+        if interval <= 0:
+            print(
+                "not on sale yet: sale time %s (%d seconds remaining); waiting without refreshing"
+                % (sale_str, int(remaining))
+            )
+        else:
+            print(
+                "not on sale yet: sale time %s (%d seconds remaining); refreshing every %s seconds"
+                % (sale_str, int(remaining), interval)
+            )
+        log["sale_time"] = sale_str
+        log["interval"] = interval
+        log["next_log"] = now + TIXCRAFT_SALE_WAIT_LOG_INTERVAL_S
+
+
+def _tixcraft_sale_wait_should_refresh():
+    """True when the bot may refresh the page right now.
+
+    While a future sale time is known the bot refreshes on a schedule that gets
+    faster as the sale approaches. The wait never sleeps, so the main loop keeps
+    running and alerts, Cloudflare checks and window changes are still handled.
+    Once the sale has started the normal full-speed behaviour applies.
+    """
+    pending = _tixcraft_sale_wait_state()
+    schedule = _tixcraft_sale_refresh_schedule
+    if pending is None:
+        schedule["key"] = None
+        schedule["next_refresh_at"] = 0.0
+        return True
+
+    sale_time, remaining = pending
+    ctx = get_context()
+    interval = 0.0
+    if getattr(ctx, "tixcraft_sale_wait_refresh_enabled", True):
+        tiers = getattr(ctx, "tixcraft_sale_wait_refresh_tiers", TIXCRAFT_SALE_REFRESH_DEFAULT_TIERS)
+        interval = _tixcraft_sale_refresh_interval(remaining, tiers)
+    _tixcraft_log_sale_wait(sale_time, remaining, interval)
+    if interval <= 0:
         return False
-    return _tixcraft_sale_time_pending(sale_time)
+    key = (sale_time.strftime("%Y/%m/%d %H:%M:%S"), interval)
+    return _tixcraft_sale_refresh_due(schedule, key, time.time(), interval)
 
 
 _tixcraft_unhandled_page = {"url": None, "what": None}
@@ -364,7 +438,7 @@ def date_auto_select(url):
         if clicked:
             return True
 
-        if _tixcraft_sale_wait_pending():
+        if not _tixcraft_sale_wait_should_refresh():
             return False
 
         _date_diag("date page: no clickable target, refreshing (url=%s)" % url)
@@ -706,7 +780,7 @@ def area_auto_select(url):
                 return False
 
             if is_need_refresh:
-                if _tixcraft_sale_wait_pending():
+                if not _tixcraft_sale_wait_should_refresh():
                     return False
                 try:
                     time.sleep(0.3)

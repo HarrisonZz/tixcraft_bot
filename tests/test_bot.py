@@ -16,6 +16,16 @@ import settings
 
 class MockTicketingHandler(http.server.BaseHTTPRequestHandler):
     refresh_hits = 0
+    _sale_times = {}
+
+    def _fixed_sale_time(self, key, delta):
+        # A real page advertises one fixed sale time; keeping it stable across
+        # refreshes is what lets the refresh schedule be observed.
+        if key not in MockTicketingHandler._sale_times:
+            MockTicketingHandler._sale_times[key] = (
+                datetime.datetime.now() + delta
+            ).strftime("%Y/%m/%d %H:%M:%S")
+        return MockTicketingHandler._sale_times[key]
 
     def log_message(self, format, *args):
         # Silence HTTP request logs during tests.
@@ -89,7 +99,15 @@ class MockTicketingHandler(http.server.BaseHTTPRequestHandler):
 
         if path == "/activity/game/26_presale":
             MockTicketingHandler.refresh_hits += 1
-            sale_time = (datetime.datetime.now() + datetime.timedelta(seconds=3)).strftime("%Y/%m/%d %H:%M:%S")
+            sale_time = self._fixed_sale_time("far", datetime.timedelta(hours=2))
+            self._send_html(
+                "<html><body><div id='gameList'><p>售票時間：" + sale_time + "</p></div></body></html>"
+            )
+            return
+
+        if path == "/activity/game/26_presale_soon":
+            MockTicketingHandler.refresh_hits += 1
+            sale_time = self._fixed_sale_time("soon", datetime.timedelta(seconds=30))
             self._send_html(
                 "<html><body><div id='gameList'><p>售票時間：" + sale_time + "</p></div></body></html>"
             )
@@ -97,7 +115,7 @@ class MockTicketingHandler(http.server.BaseHTTPRequestHandler):
 
         if path == "/activity/game/26_presale_past":
             MockTicketingHandler.refresh_hits += 1
-            sale_time = (datetime.datetime.now() - datetime.timedelta(minutes=5)).strftime("%Y/%m/%d %H:%M:%S")
+            sale_time = self._fixed_sale_time("past", -datetime.timedelta(minutes=5))
             self._send_html(
                 "<html><body><div id='gameList'><p>售票時間：" + sale_time + "</p></div></body></html>"
             )
@@ -1073,15 +1091,41 @@ class UnitTests(unittest.TestCase):
         self.assertIsNone(bot._tixcraft_parse_sale_datetime(""))
         self.assertIsNone(bot._tixcraft_parse_sale_datetime("no date or time here"))
 
-    def test_tixcraft_sale_time_pending(self):
-        start = datetime.datetime.now()
-        self.assertFalse(
-            bot._tixcraft_sale_time_pending(bot.datetime.now() - datetime.timedelta(seconds=1))
-        )
-        self.assertTrue(
-            bot._tixcraft_sale_time_pending(bot.datetime.now() + datetime.timedelta(seconds=30))
-        )
-        self.assertLess((datetime.datetime.now() - start).total_seconds(), 0.5)
+    def test_tixcraft_sale_refresh_interval(self):
+        tiers = bot.TIXCRAFT_SALE_REFRESH_DEFAULT_TIERS
+        # Further away than every tier: no refresh at all.
+        self.assertEqual(bot._tixcraft_sale_refresh_interval(7200, tiers), 0.0)
+        self.assertEqual(bot._tixcraft_sale_refresh_interval(3601, tiers), 0.0)
+        # The tightest tier that still covers the remaining time wins.
+        self.assertEqual(bot._tixcraft_sale_refresh_interval(3600, tiers), 30)
+        self.assertEqual(bot._tixcraft_sale_refresh_interval(3000, tiers), 30)
+        self.assertEqual(bot._tixcraft_sale_refresh_interval(601, tiers), 30)
+        self.assertEqual(bot._tixcraft_sale_refresh_interval(600, tiers), 5)
+        self.assertEqual(bot._tixcraft_sale_refresh_interval(61, tiers), 5)
+        self.assertEqual(bot._tixcraft_sale_refresh_interval(60, tiers), 1)
+        self.assertEqual(bot._tixcraft_sale_refresh_interval(11, tiers), 1)
+        self.assertEqual(bot._tixcraft_sale_refresh_interval(10, tiers), 0.3)
+        self.assertEqual(bot._tixcraft_sale_refresh_interval(0.5, tiers), 0.3)
+        # Unusable input is ignored instead of raising.
+        self.assertEqual(bot._tixcraft_sale_refresh_interval(30, [{"before_s": "x"}]), 0.0)
+        self.assertEqual(bot._tixcraft_sale_refresh_interval(30, None), 0.0)
+        self.assertEqual(bot._tixcraft_sale_refresh_interval(None, tiers), 0.0)
+
+    def test_tixcraft_sale_refresh_due(self):
+        schedule = {"key": None, "next_refresh_at": 0.0}
+        key = ("2026/12/26 12:00:00", 30)
+        # A new key makes the next refresh due immediately.
+        self.assertTrue(bot._tixcraft_sale_refresh_due(schedule, key, 100.0, 30))
+        self.assertEqual(schedule["next_refresh_at"], 130.0)
+        # Too early: not due, and the schedule is left alone.
+        self.assertFalse(bot._tixcraft_sale_refresh_due(schedule, key, 110.0, 30))
+        self.assertEqual(schedule["next_refresh_at"], 130.0)
+        self.assertTrue(bot._tixcraft_sale_refresh_due(schedule, key, 130.0, 30))
+        self.assertEqual(schedule["next_refresh_at"], 160.0)
+        # Switching to a faster tier refreshes immediately.
+        faster = ("2026/12/26 12:00:00", 5)
+        self.assertTrue(bot._tixcraft_sale_refresh_due(schedule, faster, 131.0, 5))
+        self.assertEqual(schedule["next_refresh_at"], 136.0)
 
     def test_driver_closed_error_detection(self):
         self.assertTrue(bot._is_driver_closed_error(Exception("invalid session id")))
@@ -1544,7 +1588,7 @@ class SeleniumIntegrationTests(unittest.TestCase):
             self.driver.get(f"{self.base_url}/activity/game/26_no_sale_label")
 
             bot.tixcraft_sale_time = (
-                datetime.datetime.now() + datetime.timedelta(hours=1)
+                datetime.datetime.now() + datetime.timedelta(hours=2)
             ).strftime("%Y/%m/%d %H:%M")
             hits_before = MockTicketingHandler.refresh_hits
             self.assertFalse(bot.date_auto_select(self.driver.current_url))
@@ -1565,6 +1609,22 @@ class SeleniumIntegrationTests(unittest.TestCase):
             self.assertGreater(MockTicketingHandler.refresh_hits, hits_before)
         finally:
             bot.tixcraft_sale_time = original
+
+    def test_tixcraft_sale_wait_refreshes_on_schedule(self):
+        # A sale 30 seconds away falls into the 5-second tier: the first call
+        # refreshes, an immediate second call does not.
+        bot.date_keyword = ""
+        bot.date_auto_select_mode = bot.CONST_FROM_TOP_TO_BOTTOM
+        MockTicketingHandler.refresh_hits = 0
+        self.driver.get(f"{self.base_url}/activity/game/26_presale_soon")
+        hits_before = MockTicketingHandler.refresh_hits
+
+        self.assertFalse(bot.date_auto_select(self.driver.current_url))
+        after_first = MockTicketingHandler.refresh_hits
+        self.assertEqual(after_first, hits_before + 1)
+
+        self.assertFalse(bot.date_auto_select(self.driver.current_url))
+        self.assertEqual(MockTicketingHandler.refresh_hits, after_first)
 
     def test_tixcraft_area_without_zone_is_left_for_manual_control(self):
         MockTicketingHandler.refresh_hits = 0

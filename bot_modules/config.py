@@ -5,6 +5,7 @@ import os
 
 from bot_modules.common import (
     CONST_APP_VERSION,
+    CONST_SALE_WAIT_REFRESH_DEFAULT_TIERS,
     CONST_SELECT_OPTIONS_ARRAY,
     CONST_SELECT_ORDER_DEFAULT,
 )
@@ -24,6 +25,25 @@ def _parse_select_block(cfg, keyword_key):
     if keyword_key in cfg and cfg[keyword_key] is not None:
         keyword = str(cfg[keyword_key]).strip()
     return enable, mode, keyword
+
+
+def _parse_sale_wait_tiers(cfg):
+    """Normalize tixcraft.sale_wait_refresh.tiers, falling back to the defaults."""
+    tiers = []
+    raw = cfg.get("tiers") if isinstance(cfg, dict) else None
+    if isinstance(raw, list):
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            try:
+                before_s = float(item["before_s"])
+                interval_s = max(float(item["interval_s"]), 0.0)
+            except (KeyError, TypeError, ValueError):
+                continue
+            tiers.append({"before_s": before_s, "interval_s": interval_s})
+    if not tiers:
+        return [dict(tier) for tier in CONST_SALE_WAIT_REFRESH_DEFAULT_TIERS]
+    return tiers
 
 
 def _parse_positive_int(value, default):
@@ -105,6 +125,10 @@ def parse_config(filepath, app_root, current_values):
     values["auto_press_confirm_button_enabled"] = False
     values["tixcraft_auto_press_computer_seat"] = True
     values["tixcraft_sale_time"] = ""
+    values["tixcraft_sale_wait_refresh_enabled"] = True
+    values["tixcraft_sale_wait_refresh_tiers"] = [
+        dict(tier) for tier in CONST_SALE_WAIT_REFRESH_DEFAULT_TIERS
+    ]
     if 'tixcraft' in config_dict:
         tc_cfg = config_dict["tixcraft"]
         (
@@ -125,6 +149,11 @@ def parse_config(filepath, app_root, current_values):
         values["captcha_prompt_timeout_s"] = _parse_positive_int(tc_cfg.get("captcha_prompt_timeout_s", 60), 60)
         values["captcha_max_retries"] = _parse_positive_int(tc_cfg.get("captcha_max_retries", 3), 3)
         values["tixcraft_sale_time"] = str(tc_cfg.get("sale_time", "") or "").strip()
+        wait_cfg = tc_cfg.get("sale_wait_refresh", {})
+        if not isinstance(wait_cfg, dict):
+            wait_cfg = {}
+        values["tixcraft_sale_wait_refresh_enabled"] = bool(wait_cfg.get("enable", True))
+        values["tixcraft_sale_wait_refresh_tiers"] = _parse_sale_wait_tiers(wait_cfg)
 
     # for ["kham"] (寬宏售票)
     values["kham_date_keyword"] = ""
@@ -179,6 +208,8 @@ def print_config_summary(values):
     print("area_auto_select_mode", values["area_auto_select_mode"])
     print("area_keyword", values["area_keyword"])
     print("tixcraft_sale_time", values["tixcraft_sale_time"])
+    print("tixcraft_sale_wait_refresh_enabled", values["tixcraft_sale_wait_refresh_enabled"])
+    print("tixcraft_sale_wait_refresh_tiers", values["tixcraft_sale_wait_refresh_tiers"])
 
     print("==[kham]==")
     print("kham_date_auto_select_enable", values["kham_date_auto_select_enable"])

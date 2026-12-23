@@ -80,6 +80,15 @@ def get_default_config():
             "captcha_prompt_timeout_s": 60,
             "captcha_max_retries": 3,
             "sale_time": "",
+            "sale_wait_refresh": {
+                "enable": True,
+                "tiers": [
+                    {"before_s": 3600, "interval_s": 30},
+                    {"before_s": 600, "interval_s": 5},
+                    {"before_s": 60, "interval_s": 1},
+                    {"before_s": 10, "interval_s": 0.3},
+                ],
+            },
         },
         "kktix": {
             "auto_press_next_step_button": True,

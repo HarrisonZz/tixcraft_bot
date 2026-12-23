@@ -23,6 +23,19 @@ CONST_SELECT_OPTIONS_ARRAY = [
     CONST_RANDOM,
 ]
 
+# Refresh pacing before a sale: the closer the sale, the shorter the pause
+# between refreshes. "before_s" is the largest number of seconds left until
+# the sale at which the tier applies, "interval_s" the minimum seconds between
+# two refreshes (0 means the page must not be refreshed at all). The tightest
+# tier that still covers the remaining time wins; further away than every tier
+# means no refresh.
+CONST_SALE_WAIT_REFRESH_DEFAULT_TIERS = (
+    {"before_s": 3600, "interval_s": 30},
+    {"before_s": 600, "interval_s": 5},
+    {"before_s": 60, "interval_s": 1},
+    {"before_s": 10, "interval_s": 0.3},
+)
+
 
 def parse_target_ticket_count(ticket_number):
     try:
