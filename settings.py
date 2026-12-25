@@ -25,6 +25,7 @@ import platform
 import shutil
 import socket
 import subprocess
+from datetime import datetime
 
 DEFAULT_DEBUG_ADDRESS = "127.0.0.1:9222"
 DEFAULT_CHROME_PROFILE_DIRNAME = "tixcraft-chrome-profile"
@@ -171,6 +172,11 @@ def btn_save_act(slience_mode=False):
         global chk_state_tixcraft_auto_press_computer_seat
         global txt_captcha_prompt_timeout_s
         global txt_captcha_max_retries
+        global txt_sale_year_value
+        global txt_sale_month_value
+        global txt_sale_day_value
+        global txt_sale_hour_value
+        global txt_sale_minute_value
 
         global combo_date_auto_select_mode
         global combo_area_auto_select_mode
@@ -263,6 +269,23 @@ def btn_save_act(slience_mode=False):
             except ValueError:
                 is_all_data_correct = False
                 messagebox.showerror("Error", "CAPTCHA timeout and retries must be positive integers")
+
+        if is_all_data_correct:
+            sale_time_text = compose_sale_time_text(
+                txt_sale_year_value.get(),
+                txt_sale_month_value.get(),
+                txt_sale_day_value.get(),
+                txt_sale_hour_value.get(),
+                txt_sale_minute_value.get(),
+            )
+            if sale_time_text is None:
+                is_all_data_correct = False
+                messagebox.showerror(
+                    "Error",
+                    "Sale time: fill year, month, day, hour and minute, or clear all of them"
+                )
+            else:
+                config_dict["tixcraft"]["sale_time"] = sale_time_text
 
         # save config.
         if is_all_data_correct:
@@ -388,6 +411,112 @@ def launch_debug_chrome(target_url, debug_address=DEFAULT_DEBUG_ADDRESS, profile
 def btn_clear_debug_address_clicked():
     if 'txt_browser_debug_address_value' in globals() and txt_browser_debug_address_value is not None:
         txt_browser_debug_address_value.set("")
+
+
+SALE_TIME_FIELD_NAMES = (
+    "txt_sale_year_value",
+    "txt_sale_month_value",
+    "txt_sale_day_value",
+    "txt_sale_hour_value",
+    "txt_sale_minute_value",
+)
+
+
+def parse_sale_time_text(value):
+    """Normalize a stored sale time.
+
+    Returns "" when nothing is set (waiting is then off), the normalized
+    "YYYY/MM/DD HH:MM:SS" text for a valid time, or None when it cannot be
+    parsed.
+    """
+    text = str(value if value is not None else "").strip()
+    if not text:
+        return ""
+    for fmt in ("%Y/%m/%d %H:%M:%S", "%Y/%m/%d %H:%M"):
+        try:
+            return datetime.strptime(text, fmt).strftime("%Y/%m/%d %H:%M:%S")
+        except ValueError:
+            continue
+    return None
+
+
+def split_sale_time_text(value):
+    """Split a stored sale time into (year, month, day, hour, minute) strings.
+
+    Returns five empty strings when nothing is set, or None when the stored
+    text cannot be parsed.
+    """
+    normalized = parse_sale_time_text(value)
+    if normalized == "":
+        return ("", "", "", "", "")
+    if normalized is None:
+        return None
+    parsed = datetime.strptime(normalized, "%Y/%m/%d %H:%M:%S")
+    return (
+        parsed.strftime("%Y"),
+        parsed.strftime("%m"),
+        parsed.strftime("%d"),
+        parsed.strftime("%H"),
+        parsed.strftime("%M"),
+    )
+
+
+def compose_sale_time_text(year, month, day, hour, minute):
+    """Combine the five GUI fields into a stored sale time.
+
+    Returns "" when every field is empty (waiting is then off), the normalized
+    "YYYY/MM/DD HH:MM:SS" text when all five are a real date/time, or None when
+    the input is incomplete or invalid.
+    """
+    parts = [str(part if part is not None else "").strip()
+             for part in (year, month, day, hour, minute)]
+    if all(not part for part in parts):
+        return ""
+    if any(not part for part in parts):
+        return None
+    if not all(part.isdigit() for part in parts):
+        return None
+    if len(parts[0]) != 4:
+        return None
+    try:
+        parsed = datetime(int(parts[0]), int(parts[1]), int(parts[2]),
+                          int(parts[3]), int(parts[4]))
+    except ValueError:
+        return None
+    return parsed.strftime("%Y/%m/%d %H:%M:%S")
+
+
+def _sale_time_field_values():
+    values = []
+    for name in SALE_TIME_FIELD_NAMES:
+        var = globals().get(name)
+        if var is None:
+            return None
+        values.append(var.get())
+    return values
+
+
+def btn_clear_sale_time_clicked():
+    for name in SALE_TIME_FIELD_NAMES:
+        var = globals().get(name)
+        if var is not None:
+            var.set("")
+
+
+def update_sale_time_status(*_args):
+    if 'lbl_sale_time_status' not in globals() or lbl_sale_time_status is None:
+        return
+    values = _sale_time_field_values()
+    if values is None:
+        return
+
+    composed = compose_sale_time_text(*values)
+    if composed == "":
+        lbl_sale_time_status['text'] = "Not set: waiting is off (refreshes at full speed)"
+    elif composed is None:
+        lbl_sale_time_status['text'] = "Invalid: fill year, month, day, hour and minute"
+    else:
+        lbl_sale_time_status['text'] = "Set: waits for the sale, refreshing faster as it nears"
 
 
 def btn_open_browser_clicked():
@@ -643,6 +772,7 @@ def MainMenu(root):
     tixcraft_auto_press_computer_seat = True
     captcha_prompt_timeout_s = 60
     captcha_max_retries = 3
+    sale_time_parts = ("", "", "", "", "")
 
     global config_dict
     if not config_dict is None:
@@ -726,6 +856,9 @@ def MainMenu(root):
             tixcraft_auto_press_computer_seat = bool(config_dict["tixcraft"].get("auto_press_computer_seat", True))
             captcha_prompt_timeout_s = config_dict["tixcraft"].get("captcha_prompt_timeout_s", 60)
             captcha_max_retries = config_dict["tixcraft"].get("captcha_max_retries", 3)
+            sale_time_parts = split_sale_time_text(config_dict["tixcraft"].get("sale_time", ""))
+            if sale_time_parts is None:
+                sale_time_parts = ("", "", "", "", "")
 
         # for ["kham"] (寬宏售票): reuse the date/area widgets.
         if 'kham' in config_dict and u'kham' in str(homepage or ""):
@@ -1100,6 +1233,54 @@ def MainMenu(root):
     chk_state_tixcraft_auto_press_computer_seat.set(tixcraft_auto_press_computer_seat)
     chk_tixcraft_auto_press_computer_seat = Checkbutton(frame_group_tixcraft, text="Enable", variable=chk_state_tixcraft_auto_press_computer_seat)
     chk_tixcraft_auto_press_computer_seat.grid(column=1, row=group_row_count, sticky = W)
+
+    group_row_count+=1
+
+    lbl_sale_time = Label(frame_group_tixcraft, text="Sale Time")
+    lbl_sale_time.grid(column=0, row=group_row_count, sticky = E)
+
+    frame_sale_time = Frame(frame_group_tixcraft)
+    frame_sale_time.grid(column=1, row=group_row_count, sticky = W)
+
+    global txt_sale_year_value
+    global txt_sale_month_value
+    global txt_sale_day_value
+    global txt_sale_hour_value
+    global txt_sale_minute_value
+
+    txt_sale_year_value = StringVar(frame_sale_time, value=sale_time_parts[0])
+    txt_sale_month_value = StringVar(frame_sale_time, value=sale_time_parts[1])
+    txt_sale_day_value = StringVar(frame_sale_time, value=sale_time_parts[2])
+    txt_sale_hour_value = StringVar(frame_sale_time, value=sale_time_parts[3])
+    txt_sale_minute_value = StringVar(frame_sale_time, value=sale_time_parts[4])
+
+    sale_time_fields = (
+        (txt_sale_year_value, 6, "/"),
+        (txt_sale_month_value, 3, "/"),
+        (txt_sale_day_value, 3, "  "),
+        (txt_sale_hour_value, 3, ":"),
+        (txt_sale_minute_value, 3, ""),
+    )
+    for field_index, (field_var, field_width, field_separator) in enumerate(sale_time_fields):
+        Entry(frame_sale_time, width=field_width, textvariable=field_var).grid(
+            column=field_index * 2, row=0
+        )
+        if field_separator:
+            Label(frame_sale_time, text=field_separator).grid(
+                column=field_index * 2 + 1, row=0
+            )
+        field_var.trace_add("write", update_sale_time_status)
+
+    btn_clear_sale_time = ttk.Button(frame_group_tixcraft, text="Clear", width=6, command=btn_clear_sale_time_clicked)
+    btn_clear_sale_time.grid(column=2, row=group_row_count, sticky = W, padx=(4, 0))
+
+    group_row_count+=1
+
+    global lbl_sale_time_status
+    lbl_sale_time_status = Label(frame_group_tixcraft, text="")
+    lbl_sale_time_status.grid(column=1, row=group_row_count, sticky = W)
+
+    update_sale_time_status()
 
     global frame_group_tixcraft_index
     frame_group_tixcraft_index = row_count

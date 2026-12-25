@@ -103,47 +103,6 @@ class CaptchaAssistTests(unittest.TestCase):
         self.assertEqual(captcha_assist.capture_captcha_image(driver), b"png-data")
         self.assertEqual(driver.find_element.call_count, 2)
 
-    @patch("captcha_assist._prompt_with_tk", return_value="  AB12  ")
-    def test_prompt_returns_stripped_text(self, prompt):
-        self.assertEqual(captcha_assist.prompt_user_for_code(b"image", 60), "AB12")
-        prompt.assert_called_once_with(b"image", 60)
-
-    @patch("captcha_assist._prompt_with_cli")
-    @patch("captcha_assist._prompt_with_tk", return_value=None)
-    def test_prompt_returns_none_on_timeout(self, tk_prompt, cli_prompt):
-        # The Tk window returns None when its countdown expires.
-        self.assertIsNone(captcha_assist.prompt_user_for_code(b"image", 1))
-        tk_prompt.assert_called_once_with(b"image", 1)
-        cli_prompt.assert_not_called()
-
-    @patch("captcha_assist._read_cli_line", return_value="  xy9  ")
-    @patch("captcha_assist._prompt_with_tk", side_effect=RuntimeError("no display"))
-    def test_prompt_cli_fallback_returns_stripped_text(self, tk_prompt, read_line):
-        self.assertEqual(captcha_assist.prompt_user_for_code(b"image", 5), "xy9")
-        read_line.assert_called_once_with(5)
-
-    @patch("captcha_assist._prompt_with_cli", return_value=None)
-    @patch("captcha_assist._prompt_with_tk", side_effect=RuntimeError("no display"))
-    def test_prompt_returns_none_on_fallback_cancel(self, tk_prompt, cli_prompt):
-        self.assertIsNone(captcha_assist.prompt_user_for_code(b"image", 1))
-        tk_prompt.assert_called_once_with(b"image", 1)
-        cli_prompt.assert_called_once_with(b"image", 1)
-
-    @unittest.skipIf(captcha_assist.os.name == "nt", "POSIX terminal behavior")
-    def test_cli_read_honors_timeout(self):
-        with patch("captcha_assist.select.select", return_value=([], [], [])) as wait_for_input:
-            self.assertIsNone(captcha_assist._read_cli_line(7))
-        wait_for_input.assert_called_once_with([captcha_assist.sys.stdin], [], [], 7)
-
-    @unittest.skipIf(captcha_assist.os.name == "nt", "POSIX terminal behavior")
-    def test_cli_read_returns_available_line(self):
-        stdin = MagicMock()
-        stdin.readline.return_value = "AB12\n"
-        with patch.object(captcha_assist.sys, "stdin", stdin), patch(
-            "captcha_assist.select.select", return_value=([stdin], [], [])
-        ):
-            self.assertEqual(captcha_assist._read_cli_line(5), "AB12\n")
-
     def test_fill_returns_true_when_value_matches(self):
         driver = MagicMock()
         verify_input = driver.find_element.return_value
@@ -196,28 +155,27 @@ class CaptchaAssistTests(unittest.TestCase):
         self.assertFalse(captcha_assist.fill_captcha(driver, "AB12"))
 
     @patch("captcha_assist.time.sleep")
-    @patch("captcha_assist.fill_captcha", return_value=False)
-    @patch("captcha_assist.prompt_user_for_code", return_value="AB12")
     @patch("captcha_assist.capture_captcha_image", return_value=b"image")
-    def test_retry_loop_stops_at_max_retries(self, capture, prompt, fill, sleep):
-        assist = captcha_assist.CaptchaAssist(timeout_s=10, max_retries=3)
+    def test_retry_loop_stops_at_max_retries(self, capture, sleep):
+        # Nothing can be filled and no prompt is allowed, so every attempt is
+        # spent on re-capturing the image.
+        assist = captcha_assist.CaptchaAssist(
+            timeout_s=10, max_retries=3, auto_ocr=False, prompt_enabled=False
+        )
 
         self.assertFalse(assist.run(MagicMock()))
         self.assertEqual(capture.call_count, 3)
-        self.assertEqual(prompt.call_count, 3)
-        self.assertEqual(fill.call_count, 3)
         self.assertEqual(sleep.call_count, 2)
 
     @patch("captcha_assist.fill_captcha")
-    @patch("captcha_assist.prompt_user_for_code", return_value=None)
     @patch("captcha_assist.capture_captcha_image", return_value=b"image")
-    def test_user_cancel_stops_without_retrying_or_filling(self, capture, prompt, fill):
+    def test_run_hands_back_at_once_without_a_prompt(self, capture, fill):
+        # No window is opened: the operator reads the code on the page.
         assist = captcha_assist.CaptchaAssist(timeout_s=10, max_retries=3)
         driver = MagicMock()
 
         self.assertFalse(assist.run(driver))
         capture.assert_called_once_with(driver, None)
-        prompt.assert_called_once_with(b"image", 10)
         fill.assert_not_called()
 
     @patch("chrome_tixcraft._run_captcha_assist", return_value=True)
@@ -293,26 +251,25 @@ class CaptchaAssistTests(unittest.TestCase):
             self.assertIsNone(captcha_assist.recognize_captcha(b"image", engine=engine))
 
     @patch("captcha_assist.fill_captcha", return_value=True)
-    @patch("captcha_assist.prompt_user_for_code")
     @patch("captcha_assist.recognize_captcha", return_value="AB12")
     @patch("captcha_assist.capture_captcha_image", return_value=b"image")
-    def test_run_uses_ocr_without_prompting_when_recognized(self, capture, recognize, prompt, fill):
+    def test_run_uses_ocr_when_recognized(self, capture, recognize, fill):
         assist = captcha_assist.CaptchaAssist(timeout_s=10, max_retries=3, auto_ocr=True, prompt_enabled=True)
 
         self.assertTrue(assist.run(MagicMock()))
         recognize.assert_called_once_with(b"image")
-        prompt.assert_not_called()
         fill.assert_called_once()
 
-    @patch("captcha_assist.fill_captcha", return_value=True)
-    @patch("captcha_assist.prompt_user_for_code", return_value="MANUAL")
+    @patch("captcha_assist.fill_captcha")
     @patch("captcha_assist.recognize_captcha", return_value=None)
     @patch("captcha_assist.capture_captcha_image", return_value=b"image")
-    def test_run_falls_back_to_prompt_when_ocr_fails(self, capture, recognize, prompt, fill):
+    def test_run_hands_back_when_ocr_fails(self, capture, recognize, fill):
         assist = captcha_assist.CaptchaAssist(timeout_s=10, max_retries=3, auto_ocr=True, prompt_enabled=True)
+        driver = MagicMock()
 
-        self.assertTrue(assist.run(MagicMock()))
-        prompt.assert_called_once_with(b"image", 10)
+        self.assertFalse(assist.run(driver))
+        capture.assert_called_once_with(driver, None)
+        fill.assert_not_called()
 
     def test_capture_uses_custom_selectors(self):
         driver = MagicMock()
@@ -332,10 +289,9 @@ class CaptchaAssistTests(unittest.TestCase):
         driver.find_element.assert_called_once()
 
     @patch("captcha_assist.fill_captcha", return_value=True)
-    @patch("captcha_assist.prompt_user_for_code")
     @patch("captcha_assist.recognize_captcha", return_value="AB12")
     @patch("captcha_assist.capture_captcha_image", return_value=b"image")
-    def test_run_passes_custom_selectors(self, capture, recognize, prompt, fill):
+    def test_run_passes_custom_selectors(self, capture, recognize, fill):
         assist = captcha_assist.CaptchaAssist(
             timeout_s=10,
             max_retries=3,
@@ -350,6 +306,24 @@ class CaptchaAssistTests(unittest.TestCase):
         self.assertEqual(capture.call_args[0][1], captcha_assist.KHAM_CAPTCHA_IMAGE_SELECTORS)
         fill.assert_called_once()
         self.assertEqual(fill.call_args[0][2], captcha_assist.KHAM_VERIFY_CODE_SELECTOR)
+
+
+    def test_focus_confirm_button_scrolls_and_focuses_without_clicking(self):
+        driver = MagicMock()
+        button = driver.find_element.return_value
+
+        with patch.object(bot, "driver", driver):
+            self.assertTrue(bot._tixcraft_focus_confirm_button())
+
+        driver.execute_script.assert_called_once()
+        button.click.assert_not_called()
+
+    def test_focus_confirm_button_returns_false_when_missing(self):
+        driver = MagicMock()
+        driver.find_element.side_effect = NoSuchElementException()
+
+        with patch.object(bot, "driver", driver):
+            self.assertFalse(bot._tixcraft_focus_confirm_button())
 
 
 if __name__ == "__main__":

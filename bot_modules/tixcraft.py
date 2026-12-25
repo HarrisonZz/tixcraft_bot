@@ -21,13 +21,8 @@ from bot_modules.runtime import get_context
 
 _diag_counts = {}
 
-# Tixcraft shows a "售票時間" (sale time) label on pages that are not open for
-# sale yet. When we detect a future sale time we wait for it instead of hammering
-# the page with refreshes.
-_tixcraft_sale_time_labels = (
-    u"售票時間", u"開賣時間", u"販售時間", u"售票日期", u"開賣日期",
-    u"啟售時間", u"販賣時間",
-)
+# Sale times come from tixcraft.sale_time in settings.json only; nothing read
+# from the page arms the wait.
 _tixcraft_sale_date_re = re.compile(r'\d{4}[/\-]\d{1,2}[/\-]\d{1,2}')
 _tixcraft_sale_time_re = re.compile(r'\d{1,2}:\d{2}(?::\d{2})?')
 
@@ -218,27 +213,6 @@ def _tixcraft_parse_sale_datetime(text):
     return None
 
 
-def _tixcraft_get_page_sale_time():
-    ctx = get_context()
-    try:
-        body_text = ctx.driver.find_element(By.TAG_NAME, "body").text
-    except Exception:
-        return None
-    if not body_text:
-        return None
-
-    normalized = re.sub(r"\s+", " ", body_text)
-    for label in _tixcraft_sale_time_labels:
-        idx = normalized.find(label)
-        if idx < 0:
-            continue
-        snippet = normalized[idx + len(label): idx + len(label) + 80]
-        sale_time = _tixcraft_parse_sale_datetime(snippet)
-        if sale_time is not None:
-            return sale_time
-    return None
-
-
 TIXCRAFT_SALE_WAIT_LOG_INTERVAL_S = 30.0
 _tixcraft_sale_wait_log = {"sale_time": None, "interval": None, "next_log": 0.0}
 
@@ -287,9 +261,8 @@ def _tixcraft_sale_refresh_due(schedule, key, now, interval):
 def _tixcraft_configured_sale_time():
     """Sale time configured in settings.json (tixcraft.sale_time), if any.
 
-    Some pages do not advertise a sale time at all (a session page that only
-    says there are no sessions yet), so without this fallback the bot would
-    keep refreshing them. A sale time read from the page always wins.
+    This is the only source that arms the wait: when it is empty the bot never
+    waits, even when the page itself advertises a sale time.
     """
     ctx = get_context()
     raw = getattr(ctx, "tixcraft_sale_time", "")
@@ -299,14 +272,12 @@ def _tixcraft_configured_sale_time():
 
 
 def _tixcraft_sale_wait_state():
-    """(sale_time, remaining_seconds) while a future sale time is known.
+    """(sale_time, remaining_seconds) while a configured future sale time is known.
 
-    A sale time read from the page wins over tixcraft.sale_time. Returns None
-    when no sale time is known or the sale has already started.
+    Only tixcraft.sale_time from settings.json arms the wait. Returns None when
+    nothing is configured or the sale has already started.
     """
-    sale_time = _tixcraft_get_page_sale_time()
-    if sale_time is None:
-        sale_time = _tixcraft_configured_sale_time()
+    sale_time = _tixcraft_configured_sale_time()
     if sale_time is None:
         return None
     remaining = (sale_time - datetime.now()).total_seconds()
@@ -472,30 +443,83 @@ def _tixcraft_parse_area_remaining(text):
     return None
 
 
-def _tixcraft_is_area_link_available(row, required_tickets=1):
+def _tixcraft_area_row_text(row):
+    """Text of an area link, falling back to textContent when .text is empty.
+
+    Selenium's .text only returns rendered text, so a link whose label it does
+    not report comes back empty: no keyword could ever match it, and the
+    remaining-seat count would be invisible too.
+    """
     try:
-        if not row.is_enabled() or not row.is_displayed():
-            return False
+        text = row.text or ""
     except Exception:
-        return False
+        text = ""
+    if text.strip():
+        return text
+
+    try:
+        content = get_context().driver.execute_script(
+            'return arguments[0].textContent || arguments[0].innerText || "";',
+            row,
+        )
+    except Exception:
+        return ""
+    return content or ""
+
+
+def _tixcraft_area_group_label(row):
+    """Text of the zone label the row belongs to, or "".
+
+    Tixcraft puts the price on a ``div.zone-label`` that sits just above the
+    ``ul.area-list`` holding the links, so a keyword typed as a price never
+    appears on the link itself and only matches through this label.
+    """
+    try:
+        label = get_context().driver.execute_script(
+            'var a = arguments[0];'
+            'var list = a.closest("ul");'
+            'if (!list) { return ""; }'
+            'var prev = list.previousElementSibling;'
+            'return prev ? (prev.textContent || "") : "";',
+            row,
+        )
+    except Exception:
+        return ""
+    return label or ""
+
+
+def _tixcraft_area_link_unavailable_reason(row, required_tickets=1):
+    """Why an area link cannot be used, or None when it can.
+
+    The reason is what the area diagnostic prints, so a keyword that matched
+    a row which was then skipped for lack of seats stays visible.
+    """
+    try:
+        if not row.is_enabled():
+            return "link is disabled"
+        if not row.is_displayed():
+            return "link is not visible"
+    except Exception as exc:
+        return "link state unavailable (%s)" % exc
 
     try:
         cls = (row.get_attribute("class") or "").lower()
         if any(marker in cls for marker in TIXCRAFT_SOLD_OUT_CLASSES):
-            return False
+            return "sold-out class"
     except Exception:
         pass
 
-    row_text = ""
-    try:
-        row_text = row.text or ""
-    except Exception:
-        pass
+    remaining = _tixcraft_parse_area_remaining(_tixcraft_area_row_text(row))
+    if remaining is not None:
+        if remaining <= 0:
+            return "sold out"
+        if remaining < required_tickets:
+            return "only %d left, need %d" % (remaining, required_tickets)
+    return None
 
-    remaining = _tixcraft_parse_area_remaining(row_text)
-    if remaining is not None and (remaining <= 0 or remaining < required_tickets):
-        return False
-    return True
+
+def _tixcraft_is_area_link_available(row, required_tickets=1):
+    return _tixcraft_area_link_unavailable_reason(row, required_tickets) is None
 
 
 def _tixcraft_page_has_sold_out_text():
@@ -687,6 +711,57 @@ def _tixcraft_click_area_link(el, url):
     return _tixcraft_area_page_moved(url)
 
 
+_TIXCRAFT_AREA_TEXT_NOISE = (",", "，", "$", "元", " ", "\u3000", "\t", "\n", "\r")
+
+
+def _tixcraft_normalize_area_text(text):
+    """Drop formatting noise so area keywords match regardless of separators."""
+    normalized = str(text or "")
+    for token in _TIXCRAFT_AREA_TEXT_NOISE:
+        normalized = normalized.replace(token, "")
+    return normalized
+
+
+def _tixcraft_area_keyword_matches(keyword, row_text):
+    """True when keyword appears in row_text, ignoring formatting noise.
+
+    Thousands separators, currency symbols and whitespace are dropped on both
+    sides, so a keyword like "3880" matches a row that shows "$3,880". An empty
+    keyword, or one made only of formatting noise, matches every row.
+    """
+    if not keyword:
+        return True
+    normalized_keyword = _tixcraft_normalize_area_text(keyword)
+    if not normalized_keyword:
+        return True
+    if not row_text:
+        return False
+    return normalized_keyword in _tixcraft_normalize_area_text(row_text)
+
+
+_tixcraft_area_diag = {"url": None, "keyword": None}
+
+
+def _tixcraft_report_area_keyword_miss(url, keyword, rows_info):
+    """Say once per page and keyword why no area link qualified.
+
+    The main loop calls this on every refresh, so the full breakdown is
+    printed once and later passes stay silent.
+    """
+    diag = _tixcraft_area_diag
+    if diag["url"] == url and diag["keyword"] == keyword:
+        return
+    diag["url"] = url
+    diag["keyword"] = keyword
+
+    print("Tixcraft: keyword '%s' matched no usable area (url=%s)" % (keyword, url))
+    for row_text, reason in rows_info[:10]:
+        flat = " ".join(str(row_text or "").split()) or "(no text)"
+        print("  - %s -> %s" % (flat, reason))
+    if len(rows_info) > 10:
+        print("  ... and %d more" % (len(rows_info) - 10))
+
+
 # PS: auto refresh condition 1: no keyword + no hyperlink.
 # PS: auto refresh condition 2: with keyword + no matching hyperlink.
 def area_auto_select(url):
@@ -710,6 +785,7 @@ def area_auto_select(url):
             areas = []
             is_need_refresh = False
             required_tickets = _tixcraft_target_ticket_count()
+            diag_rows = []
 
             area_list = None
             try:
@@ -719,30 +795,37 @@ def area_auto_select(url):
 
             if area_list is not None:
                 for row in area_list:
-                    if not _tixcraft_is_area_link_available(row, required_tickets=required_tickets):
+                    row_text = _tixcraft_area_row_text(row)
+
+                    unavailable_reason = _tixcraft_area_link_unavailable_reason(
+                        row, required_tickets=required_tickets
+                    )
+                    if unavailable_reason is not None:
+                        if len(ctx.area_keyword) > 0:
+                            diag_rows.append((row_text, unavailable_reason))
                         continue
 
                     if len(ctx.area_keyword) == 0:
                         areas.append(row)
                     else:
-                        row_text = ""
-                        try:
-                            row_text = row.text
-                        except Exception:
-                            print("get text fail")
-                            break
-
-                        if len(row_text) > 0 and ctx.area_keyword in row_text:
+                        # The price lives on the zone label above the list,
+                        # so the label is matched together with the link text.
+                        group_label = _tixcraft_area_group_label(row)
+                        match_text = "%s %s" % (row_text, group_label) if group_label else row_text
+                        if _tixcraft_area_keyword_matches(ctx.area_keyword, match_text):
                             areas.append(row)
                             if ctx.area_auto_select_mode == CONST_FROM_TOP_TO_BOTTOM:
                                 print("only need first item, break area list loop.")
                                 break
+                        else:
+                            diag_rows.append((match_text, "keyword not found"))
 
             if len(areas) == 0:
                 if len(ctx.area_keyword) == 0:
                     print("list is empty, do refresh!")
                 else:
                     print("(with keyword) no matching area, do refresh!")
+                    _tixcraft_report_area_keyword_miss(url, ctx.area_keyword, diag_rows)
                 is_need_refresh = True
 
             area_target = None
@@ -937,6 +1020,32 @@ def _run_captcha_assist(driver_instance):
     except Exception as exc:
         print("CAPTCHA assist failed: %s" % exc)
         return None
+
+
+def _tixcraft_focus_confirm_button():
+    """Bring the confirm button into view and focus it, without clicking it.
+
+    The operator reads the verification code on the page and presses the button
+    themselves, so the bot only parks the view there.
+    """
+    ctx = get_context()
+    for selector in CONFIRM_TICKET_BUTTON_SELECTORS:
+        try:
+            el = ctx.driver.find_element(By.CSS_SELECTOR, selector)
+        except Exception:
+            continue
+        try:
+            ctx.driver.execute_script(
+                'var el = arguments[0];'
+                'el.scrollIntoView({block: "center", inline: "center"});'
+                'el.focus();'
+                'try { window.focus(); } catch (e) {}',
+                el,
+            )
+            return True
+        except Exception as exc:
+            print("focus confirm button fail:", exc)
+    return False
 
 
 def _click_confirm_button_element(el):
@@ -1141,14 +1250,21 @@ def tixcraft_ticket_main(url, is_verifyCode_editing):
     if not is_verifyCode_editing:
         ctx.ticket_number_auto_fill(url, form_select)
 
-        if ctx.captcha_assist_enabled or ctx.captcha_auto_ocr_enabled:
+        captcha_assist_active = ctx.captcha_assist_enabled or ctx.captcha_auto_ocr_enabled
+        if captcha_assist_active:
             if not ctx._run_captcha_assist(ctx.driver):
                 print("CAPTCHA assist did not fill the code; continuing with manual entry")
 
         try:
-            ctx.driver.execute_script(
-                'var vc = document.getElementById("TicketForm_verifyCode"); if (vc) { vc.focus(); }'
-            )
+            if captcha_assist_active:
+                # No popup: park the view on the confirm button and let the
+                # operator read the code and press it.
+                if not _tixcraft_focus_confirm_button():
+                    print("Tixcraft: no confirm button found to focus")
+            else:
+                ctx.driver.execute_script(
+                    'var vc = document.getElementById("TicketForm_verifyCode"); if (vc) { vc.focus(); }'
+                )
             is_verifyCode_editing = True
             print("goto is_verifyCode_editing== True")
         except Exception as exc:

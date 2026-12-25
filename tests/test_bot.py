@@ -180,6 +180,36 @@ class MockTicketingHandler(http.server.BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/ticket/area/26_comma":
+            self._send_html(
+                """
+                <html><body>
+                  <div class="zone">
+                    <ul class="area-list">
+                      <li><a href="/ticket/ticket/26_demo/a1">A1 Zone $3,880</a></li>
+                      <li><a href="/ticket/ticket/26_demo/b1">B1 Zone $2,800</a></li>
+                    </ul>
+                  </div>
+                </body></html>
+                """
+            )
+            return
+
+        if path == "/ticket/area/26_left1":
+            self._send_html(
+                """
+                <html><body>
+                  <div class="zone">
+                    <ul class="area-list">
+                      <li><a href="/ticket/ticket/26_demo/a1">2F站區GA $3880 剩餘 1</a></li>
+                      <li><a href="/ticket/ticket/26_demo/b1">1F搖滾區 $7980 剩餘 5</a></li>
+                    </ul>
+                  </div>
+                </body></html>
+                """
+            )
+            return
+
         if path == "/ticket/area/26_seatmode":
             self._send_html(
                 """
@@ -975,6 +1005,104 @@ class UnitTests(unittest.TestCase):
             self.assertTrue(cfg["kham"]["auto_press_add_cart"])
             self.assertTrue(cfg["kham"]["auto_press_computer_seat"])
 
+    def test_settings_parse_sale_time_text(self):
+        self.assertEqual(settings.parse_sale_time_text(""), "")
+        self.assertEqual(settings.parse_sale_time_text("   "), "")
+        self.assertEqual(settings.parse_sale_time_text(None), "")
+        self.assertEqual(
+            settings.parse_sale_time_text("2026/12/26 12:00"),
+            "2026/12/26 12:00:00",
+        )
+        self.assertEqual(
+            settings.parse_sale_time_text(" 2026/12/26 12:00:30 "),
+            "2026/12/26 12:00:30",
+        )
+        self.assertIsNone(settings.parse_sale_time_text("not a time"))
+        self.assertIsNone(settings.parse_sale_time_text("2026/13/45 99:99"))
+
+    def test_settings_split_sale_time_text(self):
+        self.assertEqual(settings.split_sale_time_text(""), ("", "", "", "", ""))
+        self.assertEqual(
+            settings.split_sale_time_text("2026/12/26 12:00:00"),
+            ("2026", "12", "26", "12", "00"),
+        )
+        self.assertEqual(
+            settings.split_sale_time_text("2026/12/26 12:30"),
+            ("2026", "12", "26", "12", "30"),
+        )
+        self.assertIsNone(settings.split_sale_time_text("bogus"))
+
+    def test_settings_compose_sale_time_text(self):
+        self.assertEqual(settings.compose_sale_time_text("", "", "", "", ""), "")
+        self.assertEqual(settings.compose_sale_time_text(None, None, None, None, None), "")
+        self.assertEqual(
+            settings.compose_sale_time_text("2026", "12", "26", "12", "0"),
+            "2026/12/26 12:00:00",
+        )
+        self.assertEqual(
+            settings.compose_sale_time_text(" 2026 ", " 12 ", " 26 ", " 12 ", " 30 "),
+            "2026/12/26 12:30:00",
+        )
+        # Incomplete or invalid input is rejected.
+        self.assertIsNone(settings.compose_sale_time_text("2026", "", "26", "12", "0"))
+        self.assertIsNone(settings.compose_sale_time_text("2026", "13", "26", "12", "0"))
+        self.assertIsNone(settings.compose_sale_time_text("2026", "12", "32", "12", "0"))
+        self.assertIsNone(settings.compose_sale_time_text("2026", "12", "26", "24", "0"))
+        self.assertIsNone(settings.compose_sale_time_text("2026", "12", "26", "12", "60"))
+        self.assertIsNone(settings.compose_sale_time_text("26", "12", "26", "12", "0"))
+        self.assertIsNone(settings.compose_sale_time_text("2026", "aa", "26", "12", "0"))
+
+    def test_tixcraft_area_keyword_matches_ignores_formatting(self):
+        self.assertTrue(bot._tixcraft_area_keyword_matches("3880", "A1 Zone $3,880"))
+        self.assertTrue(bot._tixcraft_area_keyword_matches("$3,880", "A1 Zone 3880"))
+        self.assertTrue(bot._tixcraft_area_keyword_matches("搖滾區", "1F 搖滾區 剩餘 5 張"))
+        self.assertTrue(bot._tixcraft_area_keyword_matches("", "anything"))
+        self.assertTrue(bot._tixcraft_area_keyword_matches("$", "anything"))
+        self.assertFalse(bot._tixcraft_area_keyword_matches("3880", "A1 Zone $3,780"))
+        self.assertFalse(bot._tixcraft_area_keyword_matches("3880", ""))
+
+    def test_area_row_text_falls_back_to_text_content(self):
+        row = MagicMock()
+        row.text = ""
+        driver = MagicMock()
+        driver.execute_script.return_value = "2F站區GA $3880 剩餘 63"
+
+        with patch.object(bot, "driver", driver):
+            self.assertEqual(
+                bot._tixcraft_area_row_text(row), "2F站區GA $3880 剩餘 63"
+            )
+
+    def test_area_row_text_prefers_rendered_text(self):
+        row = MagicMock()
+        row.text = "2F站區GA $3880"
+        driver = MagicMock()
+
+        with patch.object(bot, "driver", driver):
+            self.assertEqual(bot._tixcraft_area_row_text(row), "2F站區GA $3880")
+        driver.execute_script.assert_not_called()
+
+    def test_area_keyword_miss_diagnostic_lists_reasons(self):
+        import io
+        from contextlib import redirect_stdout
+
+        bot._tixcraft_area_diag["url"] = None
+        bot._tixcraft_area_diag["keyword"] = None
+
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            bot._tixcraft_report_area_keyword_miss(
+                "https://tixcraft.com/ticket/area/x",
+                "3880",
+                [
+                    ("2F站區GA $3880 剩餘 1", "only 1 left, need 2"),
+                    ("1F搖滾區 $7980", "keyword not found"),
+                ],
+            )
+
+        output = buffer.getvalue()
+        self.assertIn("only 1 left, need 2", output)
+        self.assertIn("keyword not found", output)
+
     def test_load_config_reads_kham_section(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg_path = os.path.join(tmpdir, "settings.json")
@@ -1478,6 +1606,10 @@ class SeleniumIntegrationTests(unittest.TestCase):
         # These pages are not tied to the operator's real event, so a sale_time
         # left in settings.json must not suppress the refreshes they expect.
         bot.tixcraft_sale_time = ""
+        # The CAPTCHA flags in settings.json are the operator's choice; these
+        # mocked pages must not inherit them.
+        bot.captcha_assist_enabled = False
+        bot.captcha_auto_ocr_enabled = False
         cls.driver = bot.create_driver(browser_name="chrome", headless=True, debug_address="")
         bot.driver = cls.driver
 
@@ -1540,27 +1672,75 @@ class SeleniumIntegrationTests(unittest.TestCase):
         self.assertFalse(bot.area_auto_select(self.driver.current_url))
         self.assertGreater(MockTicketingHandler.refresh_hits, hits_before)
 
+    def test_tixcraft_area_keyword_skipped_for_too_few_seats(self):
+        # The keyword matches, but the row has one seat left while two are
+        # wanted, so it must not be clicked.
+        original_keyword = bot.area_keyword
+        original_number = bot.ticket_number
+        try:
+            bot.area_keyword = "3880"
+            bot.area_auto_select_mode = bot.CONST_FROM_TOP_TO_BOTTOM
+            bot.ticket_number = 2
+            self.driver.get(f"{self.base_url}/ticket/area/26_left1")
+            self.assertFalse(bot.area_auto_select(self.driver.current_url))
+            self.assertTrue(self.driver.current_url.endswith("/ticket/area/26_left1"))
+
+            # The same row qualifies once only one ticket is wanted.
+            bot.ticket_number = 1
+            self.driver.get(f"{self.base_url}/ticket/area/26_left1")
+            self.assertTrue(bot.area_auto_select(self.driver.current_url))
+            self.assertTrue(self.driver.current_url.endswith("/ticket/ticket/26_demo/a1"))
+        finally:
+            bot.area_keyword = original_keyword
+            bot.ticket_number = original_number
+
+    def test_tixcraft_area_keyword_ignores_thousands_separator(self):
+        # A keyword typed without the separator still matches a formatted row.
+        original = bot.area_keyword
+        try:
+            bot.area_keyword = "3880"
+            bot.area_auto_select_mode = bot.CONST_FROM_TOP_TO_BOTTOM
+            self.driver.get(f"{self.base_url}/ticket/area/26_comma")
+            self.assertTrue(bot.area_auto_select(self.driver.current_url))
+            self.assertTrue(self.driver.current_url.endswith("/ticket/ticket/26_demo/a1"))
+
+            # A different price still does not match.
+            bot.area_keyword = "3780"
+            self.driver.get(f"{self.base_url}/ticket/area/26_comma")
+            self.assertFalse(bot.area_auto_select(self.driver.current_url))
+        finally:
+            bot.area_keyword = original
+
     def test_tixcraft_date_not_on_sale_does_not_block_or_refresh(self):
-        # When the date page advertises a future sale time the bot must neither
-        # block the main loop nor hammer the page with refreshes.
+        # With a configured future sale time the bot must neither block the
+        # main loop nor hammer the page with refreshes.
         bot.date_keyword = ""
         bot.date_auto_select_mode = bot.CONST_FROM_TOP_TO_BOTTOM
-        MockTicketingHandler.refresh_hits = 0
-        self.driver.get(f"{self.base_url}/activity/game/26_presale")
-        hits_before = MockTicketingHandler.refresh_hits
+        original = bot.tixcraft_sale_time
+        try:
+            MockTicketingHandler.refresh_hits = 0
+            self.driver.get(f"{self.base_url}/activity/game/26_no_sale_label")
+            bot.tixcraft_sale_time = (
+                datetime.datetime.now() + datetime.timedelta(hours=2)
+            ).strftime("%Y/%m/%d %H:%M")
+            hits_before = MockTicketingHandler.refresh_hits
 
-        start = datetime.datetime.now()
-        self.assertFalse(bot.date_auto_select(self.driver.current_url))
-        elapsed = (datetime.datetime.now() - start).total_seconds()
+            start = datetime.datetime.now()
+            self.assertFalse(bot.date_auto_select(self.driver.current_url))
+            elapsed = (datetime.datetime.now() - start).total_seconds()
 
-        self.assertLess(elapsed, 1.0)
-        self.assertEqual(MockTicketingHandler.refresh_hits, hits_before)
+            self.assertLess(elapsed, 1.0)
+            self.assertEqual(MockTicketingHandler.refresh_hits, hits_before)
 
-        # Once the advertised sale time has passed the page is refreshed again.
-        self.driver.get(f"{self.base_url}/activity/game/26_presale_past")
-        hits_before = MockTicketingHandler.refresh_hits
-        self.assertFalse(bot.date_auto_select(self.driver.current_url))
-        self.assertGreater(MockTicketingHandler.refresh_hits, hits_before)
+            # Once the configured sale time has passed the page is refreshed again.
+            bot.tixcraft_sale_time = (
+                datetime.datetime.now() - datetime.timedelta(minutes=5)
+            ).strftime("%Y/%m/%d %H:%M")
+            hits_before = MockTicketingHandler.refresh_hits
+            self.assertFalse(bot.date_auto_select(self.driver.current_url))
+            self.assertGreater(MockTicketingHandler.refresh_hits, hits_before)
+        finally:
+            bot.tixcraft_sale_time = original
 
     def test_tixcraft_configured_sale_time(self):
         original = bot.tixcraft_sale_time
@@ -1611,20 +1791,43 @@ class SeleniumIntegrationTests(unittest.TestCase):
             bot.tixcraft_sale_time = original
 
     def test_tixcraft_sale_wait_refreshes_on_schedule(self):
-        # A sale 30 seconds away falls into the 5-second tier: the first call
-        # refreshes, an immediate second call does not.
+        # A configured sale 30 seconds away falls into the 5-second tier: the
+        # first call refreshes, an immediate second call does not.
         bot.date_keyword = ""
         bot.date_auto_select_mode = bot.CONST_FROM_TOP_TO_BOTTOM
-        MockTicketingHandler.refresh_hits = 0
-        self.driver.get(f"{self.base_url}/activity/game/26_presale_soon")
-        hits_before = MockTicketingHandler.refresh_hits
+        original = bot.tixcraft_sale_time
+        try:
+            MockTicketingHandler.refresh_hits = 0
+            self.driver.get(f"{self.base_url}/activity/game/26_no_sale_label")
+            bot.tixcraft_sale_time = (
+                datetime.datetime.now() + datetime.timedelta(seconds=30)
+            ).strftime("%Y/%m/%d %H:%M:%S")
+            hits_before = MockTicketingHandler.refresh_hits
 
-        self.assertFalse(bot.date_auto_select(self.driver.current_url))
-        after_first = MockTicketingHandler.refresh_hits
-        self.assertEqual(after_first, hits_before + 1)
+            self.assertFalse(bot.date_auto_select(self.driver.current_url))
+            after_first = MockTicketingHandler.refresh_hits
+            self.assertEqual(after_first, hits_before + 1)
 
-        self.assertFalse(bot.date_auto_select(self.driver.current_url))
-        self.assertEqual(MockTicketingHandler.refresh_hits, after_first)
+            self.assertFalse(bot.date_auto_select(self.driver.current_url))
+            self.assertEqual(MockTicketingHandler.refresh_hits, after_first)
+        finally:
+            bot.tixcraft_sale_time = original
+
+    def test_tixcraft_page_sale_time_is_ignored_without_setting(self):
+        # A sale time advertised by the page must not arm the wait: only
+        # tixcraft.sale_time does, so an unset value refreshes at full speed.
+        bot.date_keyword = ""
+        bot.date_auto_select_mode = bot.CONST_FROM_TOP_TO_BOTTOM
+        original = bot.tixcraft_sale_time
+        try:
+            bot.tixcraft_sale_time = ""
+            MockTicketingHandler.refresh_hits = 0
+            self.driver.get(f"{self.base_url}/activity/game/26_presale")
+            hits_before = MockTicketingHandler.refresh_hits
+            self.assertFalse(bot.date_auto_select(self.driver.current_url))
+            self.assertGreater(MockTicketingHandler.refresh_hits, hits_before)
+        finally:
+            bot.tixcraft_sale_time = original
 
     def test_tixcraft_area_without_zone_is_left_for_manual_control(self):
         MockTicketingHandler.refresh_hits = 0
@@ -1680,6 +1883,28 @@ class SeleniumIntegrationTests(unittest.TestCase):
         self.driver.get(f"{self.base_url}/ticket/ticket/26_demo/placeholder")
         select = self.driver.find_element("css selector", "select")
         self.assertFalse(bot._tixcraft_is_ticket_page_sold_out(select))
+
+    def test_tixcraft_ticket_focuses_confirm_button_when_assist_is_on(self):
+        # With the CAPTCHA assist on, the view is parked on the confirm button
+        # instead of the verification-code input, and nothing is clicked.
+        bot.auto_press_confirm_button_enabled = False
+        bot.ticket_number = "2"
+        original_assist = bot.captcha_assist_enabled
+        original_ocr = bot.captcha_auto_ocr_enabled
+        try:
+            bot.captcha_assist_enabled = True
+            bot.captcha_auto_ocr_enabled = False
+            self.driver.get(f"{self.base_url}/ticket/ticket/26_demo/a1")
+            self.assertTrue(bot.tixcraft_ticket_main(self.driver.current_url, False))
+
+            active_id = self.driver.execute_script("return document.activeElement.id;")
+            self.assertEqual(active_id, "TicketForm_submit")
+            self.assertIsNone(
+                self.driver.execute_script("return document.body.getAttribute('data-confirmed');")
+            )
+        finally:
+            bot.captcha_assist_enabled = original_assist
+            bot.captcha_auto_ocr_enabled = original_ocr
 
     def test_tixcraft_ticket_fill_agree_and_focus_verify_code(self):
         bot.auto_press_confirm_button_enabled = False
