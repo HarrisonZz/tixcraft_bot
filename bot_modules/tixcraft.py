@@ -1,5 +1,6 @@
 """Tixcraft (拓元售票) automation flows."""
 
+import random
 import re
 import time
 from datetime import datetime
@@ -8,8 +9,11 @@ from urllib.parse import urlparse
 from selenium.webdriver.common.by import By
 
 from bot_modules.common import (
+    CONST_FROM_BOTTOM_TO_TOP,
     CONST_FROM_TOP_TO_BOTTOM,
+    CONST_RANDOM,
     CONST_SALE_WAIT_REFRESH_DEFAULT_TIERS,
+    _parse_keywords,
     _select_target_index,
     click_matching_control,
     is_page_loaded,
@@ -443,73 +447,94 @@ def _tixcraft_parse_area_remaining(text):
     return None
 
 
-def _tixcraft_area_row_text(row):
-    """Text of an area link, falling back to textContent when .text is empty.
+# Reads every area link in one script call. The zone label is the element just
+# above the ``ul`` holding the link: Tixcraft prints the price there, so a
+# keyword typed as a price never appears on the link itself.
+_TIXCRAFT_AREA_SNAPSHOT_JS = """
+var links = arguments[0].querySelectorAll("a");
+var rows = [];
+for (var i = 0; i < links.length; i++) {
+  var a = links[i];
+  var list = a.closest("ul");
+  var prev = list ? list.previousElementSibling : null;
+  var style = window.getComputedStyle(a);
+  rows.push({
+    el: a,
+    text: a.innerText || a.textContent || "",
+    label: prev ? (prev.textContent || "") : "",
+    cls: a.getAttribute("class") || "",
+    id: a.id || "",
+    href: a.getAttribute("href") || "",
+    visible: a.getClientRects().length > 0 && style.visibility !== "hidden"
+  });
+}
+return rows;
+"""
 
-    Selenium's .text only returns rendered text, so a link whose label it does
-    not report comes back empty: no keyword could ever match it, and the
-    remaining-seat count would be invisible too.
+
+def _tixcraft_snapshot_area_links(container):
+    """Every area link under container as a list of plain dicts, or None.
+
+    Each dict holds ``el`` (the link element), ``text``, ``label`` (its zone
+    label), ``cls``, ``id``, ``href`` and ``visible``. Ranking has to look at
+    every link, and asking Selenium link by link costs several round trips
+    each, so the whole list is read at once. None means the read failed and
+    the caller should try again on the next pass.
     """
     try:
-        text = row.text or ""
-    except Exception:
-        text = ""
-    if text.strip():
-        return text
-
-    try:
-        content = get_context().driver.execute_script(
-            'return arguments[0].textContent || arguments[0].innerText || "";',
-            row,
-        )
-    except Exception:
-        return ""
-    return content or ""
+        rows = get_context().driver.execute_script(_TIXCRAFT_AREA_SNAPSHOT_JS, container)
+    except Exception as exc:
+        print("Tixcraft: reading the area list failed:", exc)
+        return None
+    if not isinstance(rows, list):
+        return None
+    return [row for row in rows if isinstance(row, dict)]
 
 
-def _tixcraft_area_group_label(row):
-    """Text of the zone label the row belongs to, or "".
+def _tixcraft_area_flat_text(row):
+    """Link text of a snapshot row on one line, for log output."""
+    return " ".join(str(row.get("text") or "").split()) or "(no text)"
 
-    Tixcraft puts the price on a ``div.zone-label`` that sits just above the
-    ``ul.area-list`` holding the links, so a keyword typed as a price never
-    appears on the link itself and only matches through this label.
+
+def _tixcraft_area_match_text(row):
+    """Text a keyword is matched against: the link text plus its zone label.
+
+    The two are joined with a separator that survives normalization. Without
+    it "剩餘 3" followed by the label "880" would read as "3880" once the
+    whitespace is dropped, and an 880 zone would match the keyword "3880".
     """
-    try:
-        label = get_context().driver.execute_script(
-            'var a = arguments[0];'
-            'var list = a.closest("ul");'
-            'if (!list) { return ""; }'
-            'var prev = list.previousElementSibling;'
-            'return prev ? (prev.textContent || "") : "";',
-            row,
-        )
-    except Exception:
-        return ""
-    return label or ""
+    text = str(row.get("text") or "")
+    label = str(row.get("label") or "")
+    return "%s | %s" % (text, label) if label else text
 
 
-def _tixcraft_area_link_unavailable_reason(row, required_tickets=1):
-    """Why an area link cannot be used, or None when it can.
+def _tixcraft_area_key(row):
+    """Identity of an area across page loads, used to remember sold-out picks.
+
+    The element id or href is preferred because the link text changes as the
+    remaining count drops.
+    """
+    if row.get("id"):
+        return "id:%s" % row["id"]
+    if row.get("href"):
+        return "href:%s" % row["href"]
+    return "text:%s" % _tixcraft_normalize_area_text(_tixcraft_area_match_text(row))
+
+
+def _tixcraft_area_unavailable_reason(row, required_tickets=1):
+    """Why a snapshot row cannot be used, or None when it can.
 
     The reason is what the area diagnostic prints, so a keyword that matched
     a row which was then skipped for lack of seats stays visible.
     """
-    try:
-        if not row.is_enabled():
-            return "link is disabled"
-        if not row.is_displayed():
-            return "link is not visible"
-    except Exception as exc:
-        return "link state unavailable (%s)" % exc
+    if not row.get("visible", True):
+        return "link is not visible"
 
-    try:
-        cls = (row.get_attribute("class") or "").lower()
-        if any(marker in cls for marker in TIXCRAFT_SOLD_OUT_CLASSES):
-            return "sold-out class"
-    except Exception:
-        pass
+    cls = str(row.get("cls") or "").lower()
+    if any(marker in cls for marker in TIXCRAFT_SOLD_OUT_CLASSES):
+        return "sold-out class"
 
-    remaining = _tixcraft_parse_area_remaining(_tixcraft_area_row_text(row))
+    remaining = _tixcraft_parse_area_remaining(row.get("text"))
     if remaining is not None:
         if remaining <= 0:
             return "sold out"
@@ -518,8 +543,70 @@ def _tixcraft_area_link_unavailable_reason(row, required_tickets=1):
     return None
 
 
-def _tixcraft_is_area_link_available(row, required_tickets=1):
-    return _tixcraft_area_link_unavailable_reason(row, required_tickets) is None
+def _tixcraft_area_remaining_rank(row):
+    """Sort key that puts the areas with the most seats first.
+
+    Tixcraft only prints a remaining count when an area is running low, so an
+    area without one ranks ahead of every area that shows a number.
+    """
+    remaining = _tixcraft_parse_area_remaining(row.get("text"))
+    if remaining is None:
+        return (0, 0)
+    return (1, -remaining)
+
+
+def _tixcraft_rank_area_candidates(rows, keywords, mode, required_tickets=1, skipped=None):
+    """Order the usable area rows, best first.
+
+    Returns ``(candidates, matched_keyword, diag)``. ``keywords`` is a priority
+    list: the first keyword that matches at least one usable row decides the
+    candidates, and later keywords are only fallbacks. ``skipped`` maps the
+    keys of areas to leave out for now to the seconds left on their cooldown.
+    ``diag`` lists ``(text, reason)`` for every row that did not qualify.
+
+    With keywords, candidates are ordered by seats left (most first) and
+    ``mode`` only breaks ties. Without keywords the candidates span every
+    price, so the seat count is ignored and ``mode`` alone decides.
+    """
+    skipped = skipped or {}
+    diag = []
+    pool = []
+    for row in rows:
+        reason = _tixcraft_area_unavailable_reason(row, required_tickets)
+        if reason is None:
+            seconds_left = skipped.get(_tixcraft_area_key(row))
+            if seconds_left is not None:
+                reason = "skipped after sold out (%ds left)" % max(int(seconds_left), 0)
+        if reason is not None:
+            diag.append((_tixcraft_area_match_text(row), reason))
+            continue
+        pool.append(row)
+
+    matched_keyword = ""
+    if not keywords:
+        tier = pool
+    else:
+        tier = []
+        for keyword in keywords:
+            tier = [
+                row for row in pool
+                if _tixcraft_area_keyword_matches(keyword, _tixcraft_area_match_text(row))
+            ]
+            if tier:
+                matched_keyword = keyword
+                break
+        if not tier:
+            diag.extend((_tixcraft_area_match_text(row), "keyword not found") for row in pool)
+
+    candidates = list(tier)
+    if mode == CONST_FROM_BOTTOM_TO_TOP:
+        candidates.reverse()
+    elif mode == CONST_RANDOM:
+        random.shuffle(candidates)
+    if keywords:
+        # sort() is stable, so mode still orders areas with equal seats.
+        candidates.sort(key=_tixcraft_area_remaining_rank)
+    return candidates, matched_keyword, diag
 
 
 def _tixcraft_page_has_sold_out_text():
@@ -568,6 +655,9 @@ def _tixcraft_is_ticket_page_sold_out(form_select):
 
 def _tixcraft_go_back_to_area(url=""):
     ctx = get_context()
+    # Every sold-out exit from a ticket page comes through here, so this is
+    # where the area that was just picked gets set aside.
+    _tixcraft_mark_last_area_sold_out()
     try:
         area_links = ctx.driver.find_elements(By.CSS_SELECTOR, 'a[href*="/ticket/area/"]')
         for el in area_links:
@@ -661,6 +751,77 @@ _tixcraft_area_click_state = {
     "failures": 0,
     "warned": False,
 }
+
+
+# An area can look available on the area page and still turn out to be sold out
+# on its ticket page. The bot then returns to the area page, where the same
+# area would be picked again. A pick that ended that way is left out for a
+# while so the next candidate gets its turn; the cooldown is short because
+# seats do get released.
+TIXCRAFT_AREA_SKIP_COOLDOWN_S = 30.0
+
+_tixcraft_area_skip = {
+    "url": None,        # area page the entries below belong to
+    "until": {},        # area key -> time.time() when it may be picked again
+    "last_pick": None,  # (area key, text) of the area the bot clicked last
+}
+
+
+def _tixcraft_active_area_skips(url):
+    """Areas of this area page still on cooldown: key -> seconds left."""
+    state = _tixcraft_area_skip
+    if state["url"] != url:
+        state["url"] = url
+        state["until"] = {}
+        state["last_pick"] = None
+
+    now = time.time()
+    state["until"] = {key: until for key, until in state["until"].items() if until > now}
+    return {key: until - now for key, until in state["until"].items()}
+
+
+def _tixcraft_mark_last_area_sold_out():
+    """Put the area the bot picked last on cooldown; it turned out sold out."""
+    state = _tixcraft_area_skip
+    pick = state["last_pick"]
+    if pick is None:
+        return
+    state["last_pick"] = None
+    key, text = pick
+    state["until"][key] = time.time() + TIXCRAFT_AREA_SKIP_COOLDOWN_S
+    print(
+        "Tixcraft: '%s' was sold out, skipping it for %d seconds"
+        % (text, TIXCRAFT_AREA_SKIP_COOLDOWN_S)
+    )
+
+
+_tixcraft_area_pick_log = {"signature": None}
+
+
+def _tixcraft_report_area_pick(url, keyword, candidates):
+    """Print the pick and the other candidates, once per distinct candidate list.
+
+    The main loop can reach the same pick several times in a row (a click that
+    did not move the page), and those passes stay silent.
+    """
+    signature = (url, keyword, tuple(_tixcraft_area_key(row) for row in candidates))
+    if _tixcraft_area_pick_log["signature"] == signature:
+        return
+    _tixcraft_area_pick_log["signature"] = signature
+
+    target = _tixcraft_area_flat_text(candidates[0])
+    if keyword:
+        print(
+            "Tixcraft: keyword '%s' matched %d area(s), picking '%s'"
+            % (keyword, len(candidates), target)
+        )
+    else:
+        print("Tixcraft: %d area(s) available, picking '%s'" % (len(candidates), target))
+    if len(candidates) > 1:
+        for index, row in enumerate(candidates[:10], 1):
+            print("  %d. %s" % (index, _tixcraft_area_flat_text(row)))
+        if len(candidates) > 10:
+            print("  ... and %d more" % (len(candidates) - 10))
 
 
 def _tixcraft_area_page_moved(url):
@@ -781,95 +942,73 @@ def area_auto_select(url):
                 _tixcraft_report_unhandled_page(url, "area list (.zone / .area-list / #select_form_auto)")
             return False
 
-        if el is not None:
-            areas = []
-            is_need_refresh = False
-            required_tickets = _tixcraft_target_ticket_count()
-            diag_rows = []
+        rows = _tixcraft_snapshot_area_links(el)
+        if rows is None:
+            return False
 
-            area_list = None
+        keywords = _parse_keywords(ctx.area_keyword)
+        mode = ctx.area_auto_select_mode
+        required_tickets = _tixcraft_target_ticket_count()
+        skipped = _tixcraft_active_area_skips(url)
+
+        candidates, matched_keyword, diag_rows = _tixcraft_rank_area_candidates(
+            rows, keywords, mode, required_tickets, skipped
+        )
+        if not candidates and skipped:
+            # Everything that qualifies is on cooldown. Start over rather than
+            # wait: seats get released, and refreshing would only bring the
+            # same list back.
+            candidates, matched_keyword, _ = _tixcraft_rank_area_candidates(
+                rows, keywords, mode, required_tickets
+            )
+            if candidates:
+                print("Tixcraft: every matching area was skipped after selling out; trying them again")
+                _tixcraft_area_skip["until"] = {}
+
+        if not candidates:
+            if not keywords:
+                print("list is empty, do refresh!")
+            else:
+                print("(with keyword) no matching area, do refresh!")
+                _tixcraft_report_area_keyword_miss(url, ctx.area_keyword, diag_rows)
+            if not _tixcraft_sale_wait_should_refresh():
+                return False
             try:
-                area_list = el.find_elements(By.TAG_NAME, "a")
+                time.sleep(0.3)
+                ctx.driver.refresh()
             except Exception:
                 pass
+            return False
 
-            if area_list is not None:
-                for row in area_list:
-                    row_text = _tixcraft_area_row_text(row)
+        state = _tixcraft_area_click_state
+        if state["url"] != url:
+            state["url"] = url
+            state["failures"] = 0
+            state["warned"] = False
 
-                    unavailable_reason = _tixcraft_area_link_unavailable_reason(
-                        row, required_tickets=required_tickets
-                    )
-                    if unavailable_reason is not None:
-                        if len(ctx.area_keyword) > 0:
-                            diag_rows.append((row_text, unavailable_reason))
-                        continue
+        if state["failures"] >= TIXCRAFT_MAX_AREA_CLICK_FAILURES_PER_URL:
+            if not state["warned"]:
+                print(
+                    "Tixcraft: clicking an area did not move the page %d times; "
+                    "leaving it for manual control (url=%s)"
+                    % (state["failures"], url)
+                )
+                state["warned"] = True
+            return False
 
-                    if len(ctx.area_keyword) == 0:
-                        areas.append(row)
-                    else:
-                        # The price lives on the zone label above the list,
-                        # so the label is matched together with the link text.
-                        group_label = _tixcraft_area_group_label(row)
-                        match_text = "%s %s" % (row_text, group_label) if group_label else row_text
-                        if _tixcraft_area_keyword_matches(ctx.area_keyword, match_text):
-                            areas.append(row)
-                            if ctx.area_auto_select_mode == CONST_FROM_TOP_TO_BOTTOM:
-                                print("only need first item, break area list loop.")
-                                break
-                        else:
-                            diag_rows.append((match_text, "keyword not found"))
+        area_target = candidates[0]
+        _tixcraft_report_area_pick(url, matched_keyword, candidates)
 
-            if len(areas) == 0:
-                if len(ctx.area_keyword) == 0:
-                    print("list is empty, do refresh!")
-                else:
-                    print("(with keyword) no matching area, do refresh!")
-                    _tixcraft_report_area_keyword_miss(url, ctx.area_keyword, diag_rows)
-                is_need_refresh = True
+        if _tixcraft_click_area_link(area_target["el"], url):
+            state["failures"] = 0
+            # Remembered so a sold-out ticket page can set this area aside.
+            _tixcraft_area_skip["last_pick"] = (
+                _tixcraft_area_key(area_target),
+                _tixcraft_area_flat_text(area_target),
+            )
+            return True
 
-            area_target = None
-            if len(areas) > 0:
-                target_row_index = _select_target_index(len(areas), ctx.area_auto_select_mode)
-                area_target = areas[target_row_index]
-
-            if area_target is not None:
-                state = _tixcraft_area_click_state
-                if state["url"] != url:
-                    state["url"] = url
-                    state["failures"] = 0
-                    state["warned"] = False
-
-                if state["failures"] >= TIXCRAFT_MAX_AREA_CLICK_FAILURES_PER_URL:
-                    if not state["warned"]:
-                        print(
-                            "Tixcraft: clicking an area did not move the page %d times; "
-                            "leaving it for manual control (url=%s)"
-                            % (state["failures"], url)
-                        )
-                        state["warned"] = True
-                    return False
-
-                try:
-                    print("area text", area_target.text)
-                except Exception:
-                    print("get area text fail")
-
-                if _tixcraft_click_area_link(area_target, url):
-                    state["failures"] = 0
-                    return True
-
-                state["failures"] += 1
-                return False
-
-            if is_need_refresh:
-                if not _tixcraft_sale_wait_should_refresh():
-                    return False
-                try:
-                    time.sleep(0.3)
-                    ctx.driver.refresh()
-                except Exception:
-                    pass
+        state["failures"] += 1
     return False
 
 
@@ -937,16 +1076,9 @@ def ticket_number_auto_fill(url, form_select):
         if not selected:
             print("unable to select ticket_number:", target)
 
-    # Focus verify code input so the user can enter the verification code manually.
-    try:
-        form_verifyCode = ctx.driver.find_element(By.ID, 'TicketForm_verifyCode')
-        if form_verifyCode is not None:
-            try:
-                form_verifyCode.click()
-            except Exception:
-                print("click form_verifyCode fail")
-    except Exception:
-        print("find form_verifyCode fail")
+    # The cursor is placed in the verification code input by the caller once
+    # OCR has run; a click here would only scroll the view away from the
+    # confirm button.
 
 
 def tixcraft_verify(url):
@@ -1022,30 +1154,124 @@ def _run_captcha_assist(driver_instance):
         return None
 
 
-def _tixcraft_focus_confirm_button():
-    """Bring the confirm button into view and focus it, without clicking it.
+def _tixcraft_scroll_to_confirm_area():
+    """Scroll the ticket page down to the CAPTCHA and the confirm button.
 
-    The operator reads the verification code on the page and presses the button
-    themselves, so the bot only parks the view there.
+    Only scrolls: it does not focus or click anything. The confirm button is
+    preferred because the CAPTCHA sits just above it, so centring the button
+    shows both; the CAPTCHA input is the fallback.
+    """
+    ctx = get_context()
+    el = _tixcraft_find_confirm_button()
+    if el is None:
+        try:
+            el = ctx.driver.find_element(By.CSS_SELECTOR, "#TicketForm_verifyCode")
+        except Exception:
+            return False
+    try:
+        ctx.driver.execute_script(
+            'arguments[0].scrollIntoView({block: "center", inline: "center"});',
+            el,
+        )
+        return True
+    except Exception as exc:
+        print("scroll to confirm area fail:", exc)
+        return False
+
+
+# Puts the confirm button (or, when it cannot be found, the CAPTCHA input) in
+# the middle of the screen, then leaves the cursor in the CAPTCHA input so the
+# operator can type at once. preventScroll keeps the focus change from moving
+# the view off the button again. Returns where things ended up, so a page on
+# which centring does not work can be diagnosed from the console.
+_TIXCRAFT_READY_FOR_CODE_JS = """
+var button = arguments[0], input = arguments[1];
+var target = button || input;
+if (target) { target.scrollIntoView({block: "center", inline: "center"}); }
+try { window.focus(); } catch (e) {}
+var focused = false;
+if (input) {
+  try { input.focus({preventScroll: true}); } catch (e) { input.focus(); }
+  if (target) { target.scrollIntoView({block: "center", inline: "center"}); }
+  if (input.value) {
+    try { input.setSelectionRange(input.value.length, input.value.length); } catch (e) {}
+  }
+  focused = document.activeElement === input;
+}
+var rect = target ? target.getBoundingClientRect() : null;
+var root = document.scrollingElement || document.documentElement;
+return {
+  focused: focused,
+  target: button ? "confirm button" : (input ? "code input" : "none"),
+  middle: rect ? Math.round(rect.top + rect.height / 2) : null,
+  viewHeight: window.innerHeight,
+  scrollY: Math.round(window.scrollY),
+  maxScroll: Math.round(root.scrollHeight - window.innerHeight),
+  dpr: window.devicePixelRatio
+};
+"""
+
+
+def _tixcraft_find_confirm_button():
+    """The confirm-quantity button, or None.
+
+    The CSS selectors only match inside ``#TicketForm``; when the page names
+    its form differently the button is found by its label instead, the same
+    way the auto-confirm press does.
     """
     ctx = get_context()
     for selector in CONFIRM_TICKET_BUTTON_SELECTORS:
         try:
-            el = ctx.driver.find_element(By.CSS_SELECTOR, selector)
+            return ctx.driver.find_element(By.CSS_SELECTOR, selector)
         except Exception:
             continue
+    try:
+        candidates = ctx.driver.find_elements(By.CSS_SELECTOR, 'button, a.btn, input[type="submit"]')
+    except Exception:
+        return None
+    for el in candidates:
         try:
-            ctx.driver.execute_script(
-                'var el = arguments[0];'
-                'el.scrollIntoView({block: "center", inline: "center"});'
-                'el.focus();'
-                'try { window.focus(); } catch (e) {}',
-                el,
-            )
-            return True
-        except Exception as exc:
-            print("focus confirm button fail:", exc)
-    return False
+            label = (el.text or el.get_attribute("value") or "").strip()
+            if label in CONFIRM_TICKET_BUTTON_TEXTS and el.is_displayed():
+                return el
+        except Exception:
+            continue
+    return None
+
+
+def _tixcraft_ready_for_code():
+    """Centre the confirm button and leave the cursor in the CAPTCHA input.
+
+    Nothing is clicked. When OCR already filled a code the cursor goes to its
+    end, so a wrong code can be corrected straight away. Prints where the
+    button ended up and returns True when the input ended up focused.
+    """
+    ctx = get_context()
+    button = _tixcraft_find_confirm_button()
+    try:
+        code_input = ctx.driver.find_element(By.CSS_SELECTOR, "#TicketForm_verifyCode")
+    except Exception:
+        code_input = None
+    if button is None and code_input is None:
+        print("Tixcraft: neither the confirm button nor the verification code input was found")
+        return False
+    try:
+        result = ctx.driver.execute_script(_TIXCRAFT_READY_FOR_CODE_JS, button, code_input)
+    except Exception as exc:
+        print("focus verification code input fail:", exc)
+        return False
+    if not isinstance(result, dict):
+        return bool(result)
+    print(
+        "Tixcraft: scrolled to the %s, now at y=%s of a %s px high view (scrollY=%s of max %s, "
+        "devicePixelRatio=%s); cursor in code input: %s"
+        % (
+            result.get("target"), result.get("middle"), result.get("viewHeight"),
+            result.get("scrollY"), result.get("maxScroll"), result.get("dpr"),
+            result.get("focused"),
+        )
+    )
+    return bool(result.get("focused"))
 
 
 def _click_confirm_button_element(el):
@@ -1248,6 +1474,11 @@ def tixcraft_ticket_main(url, is_verifyCode_editing):
         state["code"] = None
 
     if not is_verifyCode_editing:
+        # Bring the CAPTCHA and the confirm button into view before anything
+        # else, so the operator can read the code while the form is still being
+        # filled. Filling the form does not need those controls on screen.
+        _tixcraft_scroll_to_confirm_area()
+
         ctx.ticket_number_auto_fill(url, form_select)
 
         captcha_assist_active = ctx.captcha_assist_enabled or ctx.captcha_auto_ocr_enabled
@@ -1255,20 +1486,12 @@ def tixcraft_ticket_main(url, is_verifyCode_editing):
             if not ctx._run_captcha_assist(ctx.driver):
                 print("CAPTCHA assist did not fill the code; continuing with manual entry")
 
-        try:
-            if captcha_assist_active:
-                # No popup: park the view on the confirm button and let the
-                # operator read the code and press it.
-                if not _tixcraft_focus_confirm_button():
-                    print("Tixcraft: no confirm button found to focus")
-            else:
-                ctx.driver.execute_script(
-                    'var vc = document.getElementById("TicketForm_verifyCode"); if (vc) { vc.focus(); }'
-                )
-            is_verifyCode_editing = True
-            print("goto is_verifyCode_editing== True")
-        except Exception as exc:
-            print(exc)
+        # Confirm button centred, cursor waiting in the code input: the
+        # operator types the code (or fixes the OCR one) and presses confirm.
+        if not _tixcraft_ready_for_code():
+            print("Tixcraft: could not leave the cursor in the verification code input")
+        is_verifyCode_editing = True
+        print("goto is_verifyCode_editing== True")
 
     if ctx.auto_press_confirm_button_enabled:
         _tixcraft_maybe_press_confirm(url)

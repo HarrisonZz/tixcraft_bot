@@ -308,22 +308,129 @@ class CaptchaAssistTests(unittest.TestCase):
         self.assertEqual(fill.call_args[0][2], captcha_assist.KHAM_VERIFY_CODE_SELECTOR)
 
 
-    def test_focus_confirm_button_scrolls_and_focuses_without_clicking(self):
+    def test_ready_for_code_centres_button_and_focuses_input_without_clicking(self):
+        driver = MagicMock()
+        button = MagicMock()
+        code_input = MagicMock()
+
+        def find_element(by, selector):
+            if selector == "#TicketForm_verifyCode":
+                return code_input
+            if selector == "#TicketForm_submit":
+                return button
+            raise NoSuchElementException()
+
+        driver.find_element.side_effect = find_element
+        driver.execute_script.return_value = {
+            "focused": True, "target": "confirm button", "middle": 400,
+            "viewHeight": 800, "scrollY": 900, "maxScroll": 2000, "dpr": 2,
+        }
+
+        with patch.object(bot, "driver", driver):
+            self.assertTrue(bot._tixcraft_ready_for_code())
+
+        driver.execute_script.assert_called_once()
+        script, passed_button, passed_input = driver.execute_script.call_args[0]
+        self.assertIn("scrollIntoView", script)
+        self.assertIn("preventScroll", script)
+        self.assertIs(passed_button, button)
+        self.assertIs(passed_input, code_input)
+        button.click.assert_not_called()
+        code_input.click.assert_not_called()
+
+    def test_ready_for_code_returns_false_when_nothing_is_there(self):
+        driver = MagicMock()
+        driver.find_element.side_effect = NoSuchElementException()
+        driver.find_elements.return_value = []
+
+        with patch.object(bot, "driver", driver):
+            self.assertFalse(bot._tixcraft_ready_for_code())
+        driver.execute_script.assert_not_called()
+
+    def test_find_confirm_button_falls_back_to_its_label(self):
+        # A form without the #TicketForm id: the selectors miss, the label hits.
+        driver = MagicMock()
+        driver.find_element.side_effect = NoSuchElementException()
+        other = MagicMock(text="回上一頁")
+        other.get_attribute.return_value = None
+        confirm = MagicMock(text=" 確認張數 ")
+        confirm.is_displayed.return_value = True
+        driver.find_elements.return_value = [other, confirm]
+
+        with patch.object(bot, "driver", driver):
+            self.assertIs(bot._tixcraft_find_confirm_button(), confirm)
+        confirm.click.assert_not_called()
+
+        hidden = MagicMock(text="確認張數")
+        hidden.is_displayed.return_value = False
+        driver.find_elements.return_value = [hidden]
+        with patch.object(bot, "driver", driver):
+            self.assertIsNone(bot._tixcraft_find_confirm_button())
+
+    def test_scroll_to_confirm_area_only_scrolls(self):
         driver = MagicMock()
         button = driver.find_element.return_value
 
         with patch.object(bot, "driver", driver):
-            self.assertTrue(bot._tixcraft_focus_confirm_button())
+            self.assertTrue(bot._tixcraft_scroll_to_confirm_area())
 
         driver.execute_script.assert_called_once()
+        script = driver.execute_script.call_args[0][0]
+        self.assertIn("scrollIntoView", script)
+        self.assertNotIn("focus", script)
         button.click.assert_not_called()
 
-    def test_focus_confirm_button_returns_false_when_missing(self):
+    def test_scroll_to_confirm_area_falls_back_to_code_input(self):
         driver = MagicMock()
-        driver.find_element.side_effect = NoSuchElementException()
+        code_input = MagicMock()
 
+        def find_element(by, selector):
+            if selector == "#TicketForm_verifyCode":
+                return code_input
+            raise NoSuchElementException()
+
+        driver.find_element.side_effect = find_element
         with patch.object(bot, "driver", driver):
-            self.assertFalse(bot._tixcraft_focus_confirm_button())
+            self.assertTrue(bot._tixcraft_scroll_to_confirm_area())
+        self.assertIs(driver.execute_script.call_args[0][1], code_input)
+
+        driver.find_element.side_effect = NoSuchElementException()
+        with patch.object(bot, "driver", driver):
+            self.assertFalse(bot._tixcraft_scroll_to_confirm_area())
+
+    @patch("chrome_tixcraft._run_captcha_assist", return_value=True)
+    @patch("chrome_tixcraft.ticket_number_auto_fill")
+    @patch("chrome_tixcraft.Select")
+    def test_ticket_page_scrolls_before_filling_the_form(self, select_class, ticket_fill, run_assist):
+        driver = MagicMock()
+        selected_option = MagicMock()
+        selected_option.text = "0"
+        selected_option.get_attribute.return_value = "0"
+        select_class.return_value.first_selected_option = selected_option
+
+        calls = []
+        ticket_fill.side_effect = lambda *args: calls.append("fill")
+        run_assist.side_effect = lambda *args: calls.append("ocr") or True
+
+        def scroll():
+            calls.append("scroll")
+            return True
+
+        with patch.object(bot, "driver", driver), \
+             patch.object(bot, "captcha_assist_enabled", True), \
+             patch.object(bot, "auto_press_confirm_button_enabled", False), \
+             patch("bot_modules.tixcraft._tixcraft_scroll_to_confirm_area", side_effect=scroll):
+            self.assertTrue(bot.tixcraft_ticket_main("https://tixcraft.com/ticket/ticket/demo", False))
+            self.assertEqual(calls, ["scroll", "fill", "ocr"])
+
+            # Later passes on a form that is already filled leave the
+            # operator's view alone.
+            selected_option.text = "2"
+            selected_option.get_attribute.return_value = "2"
+            driver.find_element.return_value.is_selected.return_value = True
+            self.assertTrue(bot.tixcraft_ticket_main("https://tixcraft.com/ticket/ticket/demo", True))
+
+        self.assertEqual(calls, ["scroll", "fill", "ocr"])
 
 
 if __name__ == "__main__":

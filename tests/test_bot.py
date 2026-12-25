@@ -250,6 +250,52 @@ class MockTicketingHandler(http.server.BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/ticket/ticket/26_demo/tall":
+            # The form sits below a long event description, as on the live
+            # site, so the page has to scroll to reach it.
+            self._send_html(
+                """
+                <html><body style="margin:0">
+                  <div style="height:1800px">event description</div>
+                  <form id="TicketForm">
+                    <select class="mobile-select" id="TicketForm_ticketPrice_01">
+                      <option value="0" selected>0</option>
+                      <option value="1">1</option>
+                      <option value="2">2</option>
+                    </select>
+                    <input type="checkbox" id="TicketForm_agree" />
+                    <input type="text" id="TicketForm_verifyCode" />
+                    <button id="TicketForm_submit" type="button" onclick="var n=parseInt(document.body.getAttribute('data-confirmed')||'0',10)+1; document.body.setAttribute('data-confirmed', String(n));">確認張數</button>
+                  </form>
+                  <div style="height:1800px"></div>
+                </body></html>
+                """
+            )
+            return
+
+        if path == "/ticket/ticket/26_demo/tall_no_form_id":
+            # Same layout, but the form has no #TicketForm id, so the confirm
+            # button can only be found by its label.
+            self._send_html(
+                """
+                <html><body style="margin:0">
+                  <div style="height:1800px">event description</div>
+                  <form id="ticket-form">
+                    <select class="mobile-select" id="TicketForm_ticketPrice_01">
+                      <option value="0" selected>0</option>
+                      <option value="1">1</option>
+                      <option value="2">2</option>
+                    </select>
+                    <input type="checkbox" id="TicketForm_agree" />
+                    <input type="text" id="TicketForm_verifyCode" />
+                    <button class="btn btn-primary" type="button" onclick="var n=parseInt(document.body.getAttribute('data-confirmed')||'0',10)+1; document.body.setAttribute('data-confirmed', String(n));">確認張數</button>
+                  </form>
+                  <div style="height:1800px"></div>
+                </body></html>
+                """
+            )
+            return
+
         if path == "/ticket/ticket/26_demo/limited":
             self._send_html(
                 """
@@ -315,6 +361,49 @@ class MockTicketingHandler(http.server.BaseHTTPRequestHandler):
                 </body></html>
                 """
             )
+            return
+
+        if path == "/ticket/area/26_multi":
+            # Two price zones; the price is only on the zone label.
+            self._send_html(
+                """
+                <html><body>
+                  <div class="zone">
+                    <div class="zone-label">3880 區</div>
+                    <ul class="area-list">
+                      <li><a id="m_a" href="/ticket/ticket/26_multi/a">A區 剩餘 2</a></li>
+                      <li><a id="m_b" href="/ticket/ticket/26_multi/b">B區 熱賣中</a></li>
+                      <li><a id="m_c" href="/ticket/ticket/26_multi/c">C區 剩餘 18</a></li>
+                      <li><a id="m_d" href="/ticket/ticket/26_multi/d">D區 剩餘 1</a></li>
+                    </ul>
+                    <div class="zone-label">2880 區</div>
+                    <ul class="area-list">
+                      <li><a id="m_e" href="/ticket/ticket/26_multi/e">E區 熱賣中</a></li>
+                    </ul>
+                  </div>
+                </body></html>
+                """
+            )
+            return
+
+        if path == "/ticket/ticket/26_multi/b":
+            # Looked available on the area page, but nothing is left here.
+            self._send_html(
+                """
+                <html><body>
+                  <form id="TicketForm">
+                    <select id="TicketForm_ticketPrice_01">
+                      <option value="0" selected>0</option>
+                    </select>
+                  </form>
+                  <a href="/ticket/area/26_multi">重新選擇區域</a>
+                </body></html>
+                """
+            )
+            return
+
+        if path.startswith("/ticket/ticket/26_multi/"):
+            self._send_html("<html><body><h1>ticket page</h1></body></html>")
             return
 
         if path == "/ticket/ticket/26_demo/zero_select":
@@ -1061,25 +1150,178 @@ class UnitTests(unittest.TestCase):
         self.assertFalse(bot._tixcraft_area_keyword_matches("3880", "A1 Zone $3,780"))
         self.assertFalse(bot._tixcraft_area_keyword_matches("3880", ""))
 
-    def test_area_row_text_falls_back_to_text_content(self):
-        row = MagicMock()
-        row.text = ""
+    @staticmethod
+    def _area_row(text, label="", cls="", href="", el_id="", visible=True):
+        return {
+            "el": None,
+            "text": text,
+            "label": label,
+            "cls": cls,
+            "id": el_id,
+            "href": href,
+            "visible": visible,
+        }
+
+    def _multi_zone_rows(self):
+        return [
+            self._area_row("A區 剩餘 2", "3880 區", href="/t/a"),
+            self._area_row("B區 熱賣中", "3880 區", href="/t/b"),
+            self._area_row("C區 剩餘 18", "3880 區", href="/t/c"),
+            self._area_row("D區 剩餘 1", "3880 區", href="/t/d"),
+            self._area_row("E區 熱賣中", "2880 區", href="/t/e"),
+        ]
+
+    @staticmethod
+    def _area_names(candidates):
+        return [row["text"].split()[0] for row in candidates]
+
+    def test_snapshot_area_links_returns_rows(self):
+        rows = [self._area_row("2F站區GA 剩餘 63", "$3880"), "not a row"]
         driver = MagicMock()
-        driver.execute_script.return_value = "2F站區GA $3880 剩餘 63"
+        driver.execute_script.return_value = rows
 
         with patch.object(bot, "driver", driver):
-            self.assertEqual(
-                bot._tixcraft_area_row_text(row), "2F站區GA $3880 剩餘 63"
-            )
+            self.assertEqual(bot._tixcraft_snapshot_area_links(MagicMock()), rows[:1])
 
-    def test_area_row_text_prefers_rendered_text(self):
-        row = MagicMock()
-        row.text = "2F站區GA $3880"
+    def test_snapshot_area_links_reports_a_failed_read(self):
         driver = MagicMock()
-
+        driver.execute_script.side_effect = RuntimeError("stale element")
         with patch.object(bot, "driver", driver):
-            self.assertEqual(bot._tixcraft_area_row_text(row), "2F站區GA $3880")
-        driver.execute_script.assert_not_called()
+            self.assertIsNone(bot._tixcraft_snapshot_area_links(MagicMock()))
+
+        driver = MagicMock()
+        driver.execute_script.return_value = None
+        with patch.object(bot, "driver", driver):
+            self.assertIsNone(bot._tixcraft_snapshot_area_links(MagicMock()))
+
+    def test_area_unavailable_reason(self):
+        reason = bot._tixcraft_area_unavailable_reason
+        self.assertIsNone(reason(self._area_row("A區 熱賣中"), 2))
+        self.assertIsNone(reason(self._area_row("A區 剩餘 2"), 2))
+        self.assertEqual(reason(self._area_row("A區 剩餘 1"), 2), "only 1 left, need 2")
+        self.assertEqual(reason(self._area_row("A區 已售完"), 2), "sold out")
+        self.assertEqual(reason(self._area_row("A區", cls="btn SoldOut"), 2), "sold-out class")
+        self.assertEqual(reason(self._area_row("A區", visible=False), 2), "link is not visible")
+
+    def test_area_key_prefers_id_then_href_then_text(self):
+        key = bot._tixcraft_area_key
+        self.assertEqual(key(self._area_row("A區", el_id="a1", href="/t/a")), "id:a1")
+        self.assertEqual(key(self._area_row("A區", href="/t/a")), "href:/t/a")
+        self.assertEqual(key(self._area_row("A 區", "$3,880")), "text:A區|3880")
+
+    def test_area_match_text_keeps_link_and_label_apart(self):
+        # "剩餘 3" next to the label "880" must not read as the price 3880.
+        row = self._area_row("X區 剩餘 3", "880")
+        match_text = bot._tixcraft_area_match_text(row)
+        self.assertFalse(bot._tixcraft_area_keyword_matches("3880", match_text))
+        self.assertTrue(bot._tixcraft_area_keyword_matches("880", match_text))
+        self.assertTrue(bot._tixcraft_area_keyword_matches("X區", match_text))
+
+    def test_rank_area_candidates_prefers_most_seats(self):
+        candidates, keyword, diag = bot._tixcraft_rank_area_candidates(
+            self._multi_zone_rows(), ["3880", "2880"], bot.CONST_FROM_TOP_TO_BOTTOM, 2
+        )
+        # No remaining count first, then the highest count. D has too few
+        # seats, and E belongs to a keyword that is only a fallback.
+        self.assertEqual(self._area_names(candidates), ["B區", "C區", "A區"])
+        self.assertEqual(keyword, "3880")
+        self.assertIn(("D區 剩餘 1 | 3880 區", "only 1 left, need 2"), diag)
+
+    def test_rank_area_candidates_mode_breaks_ties(self):
+        rows = [
+            self._area_row("A區 熱賣中", "3880", href="/t/a"),
+            self._area_row("B區 剩餘 9", "3880", href="/t/b"),
+            self._area_row("C區 熱賣中", "3880", href="/t/c"),
+        ]
+        rank = bot._tixcraft_rank_area_candidates
+
+        candidates, _, _ = rank(rows, ["3880"], bot.CONST_FROM_TOP_TO_BOTTOM, 2)
+        self.assertEqual(self._area_names(candidates), ["A區", "C區", "B區"])
+
+        candidates, _, _ = rank(rows, ["3880"], bot.CONST_FROM_BOTTOM_TO_TOP, 2)
+        self.assertEqual(self._area_names(candidates), ["C區", "A區", "B區"])
+
+        with patch("random.shuffle", side_effect=lambda seq: seq.reverse()):
+            candidates, _, _ = rank(rows, ["3880"], bot.CONST_RANDOM, 2)
+        self.assertEqual(self._area_names(candidates), ["C區", "A區", "B區"])
+
+    def test_rank_area_candidates_falls_back_to_later_keyword(self):
+        candidates, keyword, _ = bot._tixcraft_rank_area_candidates(
+            self._multi_zone_rows(), ["9999", "2880"], bot.CONST_FROM_TOP_TO_BOTTOM, 2
+        )
+        self.assertEqual(self._area_names(candidates), ["E區"])
+        self.assertEqual(keyword, "2880")
+
+        candidates, keyword, diag = bot._tixcraft_rank_area_candidates(
+            self._multi_zone_rows(), ["9999"], bot.CONST_FROM_TOP_TO_BOTTOM, 2
+        )
+        self.assertEqual(candidates, [])
+        self.assertEqual(keyword, "")
+        self.assertIn(("B區 熱賣中 | 3880 區", "keyword not found"), diag)
+
+    def test_rank_area_candidates_leaves_out_skipped_areas(self):
+        rank = bot._tixcraft_rank_area_candidates
+        rows = self._multi_zone_rows()
+
+        candidates, keyword, diag = rank(
+            rows, ["3880", "2880"], bot.CONST_FROM_TOP_TO_BOTTOM, 2, {"href:/t/b": 12.4}
+        )
+        self.assertEqual(self._area_names(candidates), ["C區", "A區"])
+        self.assertEqual(keyword, "3880")
+        self.assertIn(("B區 熱賣中 | 3880 區", "skipped after sold out (12s left)"), diag)
+
+        # With the whole first tier set aside the next keyword takes over.
+        skipped = {"href:/t/a": 5.0, "href:/t/b": 5.0, "href:/t/c": 5.0}
+        candidates, keyword, _ = rank(
+            rows, ["3880", "2880"], bot.CONST_FROM_TOP_TO_BOTTOM, 2, skipped
+        )
+        self.assertEqual(self._area_names(candidates), ["E區"])
+        self.assertEqual(keyword, "2880")
+
+    def test_rank_area_candidates_without_keyword_keeps_page_order(self):
+        rank = bot._tixcraft_rank_area_candidates
+        rows = self._multi_zone_rows()
+
+        candidates, keyword, _ = rank(rows, [], bot.CONST_FROM_TOP_TO_BOTTOM, 2)
+        self.assertEqual(self._area_names(candidates), ["A區", "B區", "C區", "E區"])
+        self.assertEqual(keyword, "")
+
+        candidates, _, _ = rank(rows, [], bot.CONST_FROM_BOTTOM_TO_TOP, 2)
+        self.assertEqual(self._area_names(candidates), ["E區", "C區", "B區", "A區"])
+
+    def test_area_sold_out_cooldown(self):
+        state = bot._tixcraft_area_skip
+        saved = dict(state)
+        url = "https://tixcraft.com/ticket/area/x"
+        try:
+            state.update({"url": None, "until": {}, "last_pick": None})
+            self.assertEqual(bot._tixcraft_active_area_skips(url), {})
+
+            # Nothing was picked by the bot, so there is nothing to set aside.
+            bot._tixcraft_mark_last_area_sold_out()
+            self.assertEqual(state["until"], {})
+
+            state["last_pick"] = ("href:/t/b", "B區 熱賣中")
+            with patch.object(bot.time, "time", return_value=1000.0):
+                bot._tixcraft_mark_last_area_sold_out()
+            self.assertIsNone(state["last_pick"])
+
+            with patch.object(bot.time, "time", return_value=1010.0):
+                self.assertEqual(
+                    bot._tixcraft_active_area_skips(url),
+                    {"href:/t/b": bot.TIXCRAFT_AREA_SKIP_COOLDOWN_S - 10.0},
+                )
+
+            expired = 1000.0 + bot.TIXCRAFT_AREA_SKIP_COOLDOWN_S + 1.0
+            with patch.object(bot.time, "time", return_value=expired):
+                self.assertEqual(bot._tixcraft_active_area_skips(url), {})
+
+            # Another area page starts with a clean slate.
+            state["until"] = {"href:/t/b": float("inf")}
+            self.assertEqual(bot._tixcraft_active_area_skips(url + "2"), {})
+        finally:
+            state.clear()
+            state.update(saved)
 
     def test_area_keyword_miss_diagnostic_lists_reasons(self):
         import io
@@ -1621,6 +1863,12 @@ class SeleniumIntegrationTests(unittest.TestCase):
         cls.server.shutdown()
         cls.server.server_close()
 
+    def setUp(self):
+        # An area picked or set aside by an earlier test must not leak into
+        # this one.
+        bot._tixcraft_area_skip.update({"url": None, "until": {}, "last_pick": None})
+        bot._tixcraft_area_pick_log["signature"] = None
+
     def test_tixcraft_redirect(self):
         url = f"{self.base_url}/activity/detail/26_demo"
         self.driver.get(url)
@@ -1710,6 +1958,49 @@ class SeleniumIntegrationTests(unittest.TestCase):
             self.assertFalse(bot.area_auto_select(self.driver.current_url))
         finally:
             bot.area_keyword = original
+
+    def test_tixcraft_area_multi_match_picks_most_seats_then_moves_on(self):
+        original = (bot.area_keyword, bot.area_auto_select_mode, bot.ticket_number)
+        try:
+            bot.area_keyword = "3880, 2880"
+            bot.area_auto_select_mode = bot.CONST_FROM_TOP_TO_BOTTOM
+            bot.ticket_number = "2"
+
+            # Four areas sit under the 3880 label. B shows no remaining count,
+            # so it ranks ahead of C (18 left) and A (2 left); D has one seat.
+            self.driver.get(f"{self.base_url}/ticket/area/26_multi")
+            self.assertTrue(bot.area_auto_select(self.driver.current_url))
+            self.assertTrue(self.driver.current_url.endswith("/ticket/ticket/26_multi/b"))
+
+            # B turns out to be sold out on its ticket page: the bot returns
+            # to the area page and must not walk straight back into B.
+            self.assertFalse(bot.tixcraft_ticket_main(self.driver.current_url, False))
+            self.assertTrue(self.driver.current_url.endswith("/ticket/area/26_multi"))
+            self.assertTrue(bot.area_auto_select(self.driver.current_url))
+            self.assertTrue(self.driver.current_url.endswith("/ticket/ticket/26_multi/c"))
+        finally:
+            bot.area_keyword, bot.area_auto_select_mode, bot.ticket_number = original
+
+    def test_tixcraft_area_multi_match_retries_after_every_area_was_skipped(self):
+        original = (bot.area_keyword, bot.area_auto_select_mode, bot.ticket_number)
+        try:
+            bot.area_keyword = "3880"
+            bot.area_auto_select_mode = bot.CONST_FROM_TOP_TO_BOTTOM
+            bot.ticket_number = "2"
+            self.driver.get(f"{self.base_url}/ticket/area/26_multi")
+            url = self.driver.current_url
+
+            # Every usable 3880 area is on cooldown, and there is no fallback
+            # keyword: the cooldowns are dropped and the best one is retried.
+            bot._tixcraft_active_area_skips(url)
+            far = bot.time.time() + 3600
+            bot._tixcraft_area_skip["until"] = {"id:m_a": far, "id:m_b": far, "id:m_c": far}
+
+            self.assertTrue(bot.area_auto_select(url))
+            self.assertTrue(self.driver.current_url.endswith("/ticket/ticket/26_multi/b"))
+            self.assertEqual(bot._tixcraft_area_skip["until"], {})
+        finally:
+            bot.area_keyword, bot.area_auto_select_mode, bot.ticket_number = original
 
     def test_tixcraft_date_not_on_sale_does_not_block_or_refresh(self):
         # With a configured future sale time the bot must neither block the
@@ -1884,24 +2175,35 @@ class SeleniumIntegrationTests(unittest.TestCase):
         select = self.driver.find_element("css selector", "select")
         self.assertFalse(bot._tixcraft_is_ticket_page_sold_out(select))
 
-    def test_tixcraft_ticket_focuses_confirm_button_when_assist_is_on(self):
-        # With the CAPTCHA assist on, the view is parked on the confirm button
-        # instead of the verification-code input, and nothing is clicked.
+    def test_tixcraft_ticket_centres_confirm_and_waits_in_code_input(self):
+        # With the CAPTCHA assist on or off, the confirm button ends up in the
+        # middle of the screen, the cursor waits in the verification-code
+        # input, and nothing is clicked.
         bot.auto_press_confirm_button_enabled = False
         bot.ticket_number = "2"
         original_assist = bot.captcha_assist_enabled
         original_ocr = bot.captcha_auto_ocr_enabled
         try:
-            bot.captcha_assist_enabled = True
             bot.captcha_auto_ocr_enabled = False
-            self.driver.get(f"{self.base_url}/ticket/ticket/26_demo/a1")
-            self.assertTrue(bot.tixcraft_ticket_main(self.driver.current_url, False))
+            cases = [(True, "tall"), (False, "tall"), (False, "tall_no_form_id")]
+            for assist, page in cases:
+                label = "assist=%s page=%s" % (assist, page)
+                bot.captcha_assist_enabled = assist
+                self.driver.get(f"{self.base_url}/ticket/ticket/26_demo/{page}")
+                self.assertTrue(bot.tixcraft_ticket_main(self.driver.current_url, False))
 
-            active_id = self.driver.execute_script("return document.activeElement.id;")
-            self.assertEqual(active_id, "TicketForm_submit")
-            self.assertIsNone(
-                self.driver.execute_script("return document.body.getAttribute('data-confirmed');")
-            )
+                state = self.driver.execute_script(
+                    "var b = document.querySelector('form button').getBoundingClientRect();"
+                    "return [document.activeElement.id, window.scrollY,"
+                    " b.top + b.height / 2, window.innerHeight];"
+                )
+                active_id, scroll_y, button_middle, view_height = state
+                self.assertEqual(active_id, "TicketForm_verifyCode", label)
+                self.assertGreater(scroll_y, 0, label)
+                self.assertLess(abs(button_middle - view_height / 2), 5, label)
+                self.assertIsNone(
+                    self.driver.execute_script("return document.body.getAttribute('data-confirmed');")
+                )
         finally:
             bot.captcha_assist_enabled = original_assist
             bot.captcha_auto_ocr_enabled = original_ocr
